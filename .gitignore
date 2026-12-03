@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Env / secrets — never commit real credentials
+.env
+.env.local
+*.key
+
+# uv
+.uv/
+
+# OS
+.DS_Store
