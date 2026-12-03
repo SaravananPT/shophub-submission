@@ -1,0 +1,27 @@
+[project]
+name = "shophub"
+version = "0.1.0"
+description = "ShopHub — multi-tenant agentic e-commerce support assistant (take-home)"
+requires-python = ">=3.11,<3.13"
+# Phase 2 runtime deps only. Later-phase deps (langgraph, a2a-sdk,
+# langgraph-checkpoint-postgres, langchain-google-genai, sse-starlette)
+# are added in their own phases to keep the lockfile honest and incremental.
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",      # required by fastapi.testclient
+    "respx>=0.21",      # used from later phases to mock the store from agent tests
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
