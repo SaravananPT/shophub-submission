@@ -51,6 +51,8 @@ def create_app(store_url: str | None = None) -> FastAPI:
             await client.aclose()
 
     app = FastAPI(title="ShopHub Orders Agent", version="0.1.0", lifespan=lifespan)
+    # Small in-memory task store for authenticated tasks/get (process-local).
+    app.state.tasks = {}
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -70,52 +72,79 @@ def create_app(store_url: str | None = None) -> FastAPI:
 
     @app.post(a2a.DEFAULT_RPC_PATH)
     async def jsonrpc(request: Request) -> dict:
-        agent: OrdersAgent = request.app.state.agent
+        # Any unexpected error becomes a controlled JSON-RPC internal error,
+        # never an uncaught 500 with a stack trace.
         try:
-            body = await request.json()
-        except Exception:
-            return a2a.jsonrpc_error(None, a2a.ERR_PARSE, "Parse error")
+            agent: OrdersAgent = request.app.state.agent
+            try:
+                body = await request.json()
+            except Exception:
+                return a2a.jsonrpc_error(None, a2a.ERR_PARSE, "Parse error")
+            if not isinstance(body, dict):
+                return a2a.jsonrpc_error(None, a2a.ERR_INVALID_REQUEST, "Invalid request")
 
-        req_id = body.get("id")
-        if body.get("jsonrpc") != a2a.JSONRPC_VERSION or "method" not in body:
-            return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_REQUEST, "Invalid request")
+            req_id = body.get("id")
+            if body.get("jsonrpc") != a2a.JSONRPC_VERSION \
+                    or not isinstance(body.get("method"), str):
+                return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_REQUEST, "Invalid request")
+            method = body["method"]
 
-        method = body["method"]
-        if method != "message/send":
+            params = body.get("params")
+            if params is not None and not isinstance(params, dict):
+                return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
+                                         "params must be an object")
+            params = params or {}
+
+            # Bearer must be present; the agent forwards it, never mints it.
+            auth = request.headers.get("authorization", "")
+            if not auth.lower().startswith("bearer "):
+                return a2a.jsonrpc_error(req_id, a2a.ERR_UNAUTHENTICATED,
+                                         "Missing bearer token")
+            bearer = auth.split(" ", 1)[1].strip()
+            correlation_id = (params.get("metadata") or {}).get("correlationId") \
+                or request.headers.get("x-correlation-id")
+
+            if method == "message/send":
+                message = params.get("message")
+                if not isinstance(message, dict):
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
+                                             "message must be an object")
+                invocation = a2a.get_data_part(message)
+                if not invocation or "skill" not in invocation:
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
+                                             "Expected a data part with a 'skill'")
+                skill = invocation["skill"]
+                args = invocation.get("args") or {}
+                context_id = message.get("contextId")
+                log_event("orders-agent", "skill_invoked", correlation_id, skill=skill)
+                try:
+                    result = await agent.handle(skill, args, bearer=bearer,
+                                                correlation_id=correlation_id)
+                except StoreError as e:
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_INTERNAL, str(e))
+                task = a2a.make_task_result(context_id=context_id, artifact_data=result,
+                                            artifact_name=f"{skill}_result")
+                # Store for authenticated tasks/get, keyed to the creating bearer.
+                request.app.state.tasks[task["id"]] = {"task": task, "bearer": bearer}
+                return a2a.jsonrpc_result(req_id, task)
+
+            if method == "tasks/get":
+                task_id = params.get("id")
+                if not task_id:
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
+                                             "Expected params.id")
+                entry = request.app.state.tasks.get(task_id)
+                # Authenticated retrieval: only the bearer that created the task
+                # may read it (prevents cross-tenant task access).
+                if entry is None or entry["bearer"] != bearer:
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_TASK_NOT_FOUND,
+                                             "Task not found")
+                return a2a.jsonrpc_result(req_id, entry["task"])
+
             return a2a.jsonrpc_error(req_id, a2a.ERR_METHOD_NOT_FOUND,
                                      f"Method not found: {method}")
-
-        # Bearer must be present; the agent forwards it, never mints it.
-        auth = request.headers.get("authorization", "")
-        if not auth.lower().startswith("bearer "):
-            return a2a.jsonrpc_error(req_id, a2a.ERR_UNAUTHENTICATED,
-                                     "Missing bearer token")
-        bearer = auth.split(" ", 1)[1].strip()
-
-        params = body.get("params") or {}
-        message = params.get("message") or {}
-        invocation = a2a.get_data_part(message)
-        if not invocation or "skill" not in invocation:
-            return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
-                                     "Expected a data part with a 'skill'")
-
-        skill = invocation["skill"]
-        args = invocation.get("args") or {}
-        context_id = message.get("contextId")
-        correlation_id = (params.get("metadata") or {}).get("correlationId") \
-            or request.headers.get("x-correlation-id")
-        log_event("orders-agent", "skill_invoked", correlation_id, skill=skill)
-
-        try:
-            result = await agent.handle(skill, args, bearer=bearer,
-                                        correlation_id=correlation_id)
-        except StoreError as e:
-            return a2a.jsonrpc_error(req_id, a2a.ERR_INTERNAL, str(e))
-
-        task = a2a.make_task_result(
-            context_id=context_id, artifact_data=result, artifact_name=f"{skill}_result",
-        )
-        return a2a.jsonrpc_result(req_id, task)
+        except Exception:  # pragma: no cover - last-resort controlled error
+            return a2a.jsonrpc_error(None, a2a.ERR_INTERNAL, "internal error")
 
     return app
 

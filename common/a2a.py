@@ -20,8 +20,15 @@ from __future__ import annotations
 
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+
+
+def _effective_origin(url: str) -> tuple[str | None, str | None, int | None]:
+    p = urlparse(url)
+    port = p.port or (443 if p.scheme == "https" else 80)
+    return (p.scheme, p.hostname, port)
 
 JSONRPC_VERSION = "2.0"
 A2A_PROTOCOL_VERSION = "0.3.0"
@@ -31,12 +38,16 @@ DEFAULT_RPC_PATH = "/"
 # Custom JSON-RPC error codes (outside the reserved -32768..-32000 core set
 # where sensible); transport/auth problems are JSON-RPC errors, while business
 # failures (order not found, bad grant) are returned as data in a Task.
+# JSON-RPC 2.0 core codes.
 ERR_PARSE = -32700
 ERR_INVALID_REQUEST = -32600
 ERR_METHOD_NOT_FOUND = -32601
 ERR_INVALID_PARAMS = -32602
 ERR_INTERNAL = -32603
-ERR_UNAUTHENTICATED = -32001
+# A2A task error (spec): TaskNotFoundError.
+ERR_TASK_NOT_FOUND = -32001
+# Our extension (A2A does not standardise a JSON-RPC auth code).
+ERR_UNAUTHENTICATED = -32000
 
 
 # --------------------------------------------------------------------------- #
@@ -182,6 +193,13 @@ class A2AClient:
         """Invoke one remote skill; return the artifact's data payload."""
         card = await self.fetch_agent_card()
         endpoint = card["url"]  # discovered, not hard-coded
+        # Trust check: only forward the bearer to an endpoint on the SAME origin
+        # as the configured, trusted agent service. A card advertising a foreign
+        # URL must not be able to exfiltrate the caller's credential.
+        if _effective_origin(endpoint) != _effective_origin(self._base_url):
+            raise A2AError(
+                f"agent card advertised an untrusted endpoint {endpoint!r}; "
+                f"refusing to forward credentials")
 
         message = make_message(
             [data_part({"skill": skill_name, "args": args})],
