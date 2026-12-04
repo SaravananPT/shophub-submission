@@ -26,6 +26,10 @@ def _skills_catalog() -> list[dict]:
         a2a.skill("customer_history", "Customer order history",
                   "All orders for a named customer, most recent first.",
                   ["What did customer Maria order?"]),
+        a2a.skill("execute_mutation", "Execute an approved refund/cancel",
+                  "Applies a refund or cancellation. Requires a valid HMAC "
+                  "approval grant; rejects any un-approved (bypass) request.",
+                  []),
     ]
 
 
@@ -38,7 +42,8 @@ def create_app(store_url: str | None = None) -> FastAPI:
         # One shared client, NO default auth header.
         client = httpx.AsyncClient()
         app.state.http = client
-        app.state.agent = OrdersAgent(store_url, client)
+        app.state.agent = OrdersAgent(store_url, client,
+                                      signing_key=settings.approval_signing_key)
         try:
             yield
         finally:

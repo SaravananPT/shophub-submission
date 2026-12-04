@@ -11,8 +11,10 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from common.sanitize import sanitize_order
+from common.security import GrantError, verify_grant
 
 READ_SKILLS = ("lookup_order", "search_orders", "customer_history")
+MUTATION_SKILLS = ("execute_mutation",)
 
 
 def _parse_dt(value: str) -> datetime:
@@ -27,9 +29,11 @@ class OrdersAgent:
     """Owns the order tools. Constructed with a Store base URL + shared client
     (no default auth header; bearer is attached per request)."""
 
-    def __init__(self, store_url: str, http: httpx.AsyncClient, *, timeout: float = 10.0):
+    def __init__(self, store_url: str, http: httpx.AsyncClient, *,
+                 signing_key: str = "", timeout: float = 10.0):
         self._store_url = store_url.rstrip("/")
         self._http = http
+        self._signing_key = signing_key
         self._timeout = timeout
 
     # -- Store calls -------------------------------------------------------- #
@@ -47,6 +51,17 @@ class OrdersAgent:
                 headers=self._headers(bearer, correlation_id), timeout=self._timeout,
             )
         except httpx.HTTPError as e:  # network/timeout
+            raise StoreError(f"store request failed: {e}") from e
+
+    async def _post(self, path: str, body: dict, *, bearer: str,
+                    correlation_id: str | None, idempotency_key: str | None) -> httpx.Response:
+        headers = self._headers(bearer, correlation_id)
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        try:
+            return await self._http.post(self._store_url + path, json=body,
+                                         headers=headers, timeout=self._timeout)
+        except httpx.HTTPError as e:
             raise StoreError(f"store request failed: {e}") from e
 
     # -- Skills ------------------------------------------------------------- #
@@ -100,6 +115,60 @@ class OrdersAgent:
         return {"ok": True, "count": len(matched),
                 "orders": [sanitize_order(o) for o in matched]}
 
+    async def execute_mutation(self, args: dict, *, bearer: str, correlation_id=None) -> dict:
+        """Grant-gated refund/cancel. This is the ONLY mutation entry point, so a
+        caller cannot mutate by bypassing the approval flow: a valid, bound,
+        unexpired HMAC grant is required. At execution time we re-resolve the
+        caller's merchant, re-read the order, and revalidate state and amount.
+        """
+        token = args.get("grant")
+        if not token:
+            return {"ok": False, "error": "missing grant"}
+        try:
+            grant = verify_grant(token, self._signing_key)
+        except GrantError as e:
+            return {"ok": False, "error": f"invalid grant: {e}"}
+
+        # Re-resolve the caller from the forwarded token and bind to the grant.
+        me = await self._get("/auth/me", bearer=bearer, params=None,
+                             correlation_id=correlation_id)
+        if me.status_code != 200:
+            return {"ok": False, "error": "unauthorized"}
+        if me.json().get("merchant") != grant["merchant_id"]:
+            return {"ok": False, "error": "grant/merchant mismatch"}
+
+        # Revalidate order existence, ownership, state and amount NOW.
+        look = await self._get("/orders/lookup", bearer=bearer,
+                              params={"id": grant["order_id"]}, correlation_id=correlation_id)
+        if look.status_code != 200:
+            raise StoreError(f"lookup returned HTTP {look.status_code}")
+        body = look.json()
+        if not body.get("status"):
+            return {"ok": False, "error": "order not found at execution"}
+        order = body["order"]
+        if abs(float(order["total"]) - float(grant["amount"])) > 1e-6:
+            return {"ok": False, "error": "order amount changed since proposal"}
+
+        action = grant["action"]
+        path = "/orders/refund" if action == "refund" else "/orders/cancel"
+        # Idempotency-Key = grant nonce -> duplicate/retried mutations dedupe.
+        resp = await self._post(path, {"id": grant["order_id"]}, bearer=bearer,
+                                correlation_id=correlation_id,
+                                idempotency_key=grant["nonce"])
+        if resp.status_code == 200:
+            return {"ok": True, "status": "executed", "action": action,
+                    "nonce": grant["nonce"],
+                    "order": sanitize_order(resp.json()["order"])}
+        if resp.status_code == 409:
+            return {"ok": False, "status": "invalid_state",
+                    "error": "invalid state transition",
+                    "detail": resp.json().get("detail")}
+        if resp.status_code in (401, 403):
+            return {"ok": False, "error": "unauthorized"}
+        if resp.status_code == 404:
+            return {"ok": False, "error": "order not found"}
+        raise StoreError(f"mutation returned HTTP {resp.status_code}")
+
     # -- Dispatch ----------------------------------------------------------- #
     async def handle(self, skill: str, args: dict, *, bearer: str,
                      correlation_id: str | None = None) -> dict:
@@ -107,6 +176,7 @@ class OrdersAgent:
             "lookup_order": self.lookup_order,
             "search_orders": self.search_orders,
             "customer_history": self.customer_history,
+            "execute_mutation": self.execute_mutation,
         }.get(skill)
         if handler is None:
             return {"ok": False, "error": f"unknown skill '{skill}'"}

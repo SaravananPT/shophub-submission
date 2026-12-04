@@ -16,9 +16,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import json
+
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 
@@ -48,6 +50,24 @@ def _last_human_text(messages: list[BaseMessage]) -> str:
         if isinstance(m, HumanMessage):
             return str(m.content)
     return ""
+
+
+def _last_tool_outcome(messages: list[BaseMessage]) -> str | None:
+    """Read the most recent tool result's status, if it is JSON with one."""
+    for m in reversed(messages):
+        if isinstance(m, ToolMessage):
+            try:
+                data = json.loads(m.content)
+            except (json.JSONDecodeError, TypeError):
+                return None
+            if data.get("status") == "rejected":
+                return "rejected"
+            if data.get("status") == "executed" and data.get("ok"):
+                return "executed"
+            if data.get("status") == "invalid_state":
+                return "invalid_state"
+            return None
+    return None
 
 
 def _steps_taken_since_human(messages: list[BaseMessage]) -> int:
@@ -91,13 +111,25 @@ class ScriptedFakeChatModel(BaseChatModel):
                     "id": f"call_{uuid.uuid4().hex[:8]}",
                 }])
             else:
-                msg = AIMessage(content=step.text)
+                msg = AIMessage(content=self._final_text(step, messages))
         else:
             # Past the script: emit the last final text if any, else default.
             finals = [s for s in steps if isinstance(s, FinalStep)]
             msg = AIMessage(content=finals[-1].text if finals else self.default_text)
 
         return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    @staticmethod
+    def _final_text(step: "FinalStep", messages: list[BaseMessage]) -> str:
+        """Let the final answer reflect an approve/reject outcome when present."""
+        outcome = _last_tool_outcome(messages)
+        if outcome == "rejected":
+            return "Okay — the proposal was rejected, so nothing was changed."
+        if outcome == "executed":
+            return "Done — the action was approved and executed successfully."
+        if outcome == "invalid_state":
+            return "I couldn't complete that: the order is no longer in a valid state."
+        return step.text
 
 
 # --------------------------------------------------------------------------- #

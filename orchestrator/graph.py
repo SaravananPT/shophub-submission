@@ -1,27 +1,32 @@
 """The LangGraph orchestrator.
 
-    START -> auth_gate -> agent <-> tools -> END
-    auth_gate -> auth_reject -> END   (fail closed)
+    START -> auth_gate -> agent <-> tools           (read path)
+    auth_gate -> auth_reject -> END                 (fail closed)
+    agent -> propose -> interrupt -> execute -> agent   (approved mutation)
+    propose -> agent                                    (rejected: no mutation)
 
-State is kept minimal and the bearer token is never part of it (it lives in the
-request-scoped runtime context). The human-in-the-loop refund/cancel path
-(propose/execute + interrupt) is added in a later phase.
+State is minimal and the bearer token is never in it (it lives in the request-
+scoped runtime context). Mutations are reachable only via the propose/interrupt
+path, so the LLM cannot execute a mutation or mint a grant.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, TypedDict
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from langgraph.runtime import get_runtime
+from langgraph.types import Command, interrupt
 
+from common.security import deterministic_proposal_id
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import get_services
-from orchestrator.tools import READ_TOOLS
+from orchestrator.tools import ALL_TOOLS, MUTATION_TOOLS, READ_TOOLS
 
 SYSTEM_PROMPT = (
     "You are ShopHub's order-support assistant for a single merchant. "
@@ -38,10 +43,12 @@ class ChatState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     merchant_id: str | None
     user_id: str | None
+    pending_proposal: dict | None
+    pending_grant: str | None
+    executed_proposals: dict
 
 
 async def _auth_gate(state: ChatState) -> dict:
-    """Resolve the caller's merchant from the Store API. Fail closed."""
     svc = get_services()
     rt = get_runtime(RuntimeContext).context
     try:
@@ -67,9 +74,15 @@ def _route_after_auth(state: ChatState) -> str:
     return "agent" if state.get("merchant_id") else "auth_reject"
 
 
-def build_graph(llm: BaseChatModel, checkpointer, *, tools=None):
-    tools = tools or READ_TOOLS
-    llm_with_tools = llm.bind_tools(tools)
+def _mutation_tool_call(message) -> dict | None:
+    for tc in getattr(message, "tool_calls", None) or []:
+        if tc["name"] in MUTATION_TOOLS:
+            return tc
+    return None
+
+
+def build_graph(llm: BaseChatModel, checkpointer):
+    llm_with_tools = llm.bind_tools(ALL_TOOLS)
 
     async def agent(state: ChatState) -> dict:
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
@@ -78,19 +91,89 @@ def build_graph(llm: BaseChatModel, checkpointer, *, tools=None):
 
     def route_after_agent(state: ChatState) -> str:
         last = state["messages"][-1]
-        return "tools" if getattr(last, "tool_calls", None) else END
+        if not getattr(last, "tool_calls", None):
+            return END
+        return "propose" if _mutation_tool_call(last) else "tools"
+
+    async def propose(state: ChatState):
+        svc = get_services()
+        rt = get_runtime(RuntimeContext).context
+        tc = _mutation_tool_call(state["messages"][-1])
+        action = "refund" if tc["name"] == "propose_refund" else "cancel"
+        order_id = tc["args"].get("order_id") or tc["args"].get("id")
+
+        look = await svc.a2a_client.call_skill(
+            "lookup_order", {"id": order_id}, bearer=rt.bearer_token,
+            context_id=rt.thread_id, correlation_id=rt.correlation_id)
+        if not look.get("ok"):
+            return Command(goto="agent", update={"messages": [ToolMessage(
+                tool_call_id=tc["id"],
+                content=json.dumps({"ok": False, "reason": "order_not_found",
+                                    "order_id": order_id}))]})
+
+        order = look["order"]
+        proposal = {
+            "proposal_id": deterministic_proposal_id(
+                rt.thread_id, order_id, action, tc["id"]),
+            "thread_id": rt.thread_id,
+            "merchant_id": state.get("merchant_id"),
+            "user_id": state.get("user_id"),
+            "order_id": order_id,
+            "action": action,
+            "amount": order["total"],
+            "currency": order.get("currency", "USD"),
+            "current_status": order["status"],
+            "tool_call_id": tc["id"],
+        }
+        # Pause for a human. The payload is checkpointed, so it survives restart.
+        decision = interrupt({"type": "approval_required", "proposal": proposal})
+
+        if isinstance(decision, dict) and decision.get("decision") == "approve":
+            return Command(goto="execute", update={
+                "pending_proposal": proposal,
+                "pending_grant": decision.get("grant"),
+            })
+        # Rejected (default / explicit): no mutation.
+        return Command(goto="agent", update={
+            "pending_proposal": None, "pending_grant": None,
+            "messages": [ToolMessage(tool_call_id=tc["id"], content=json.dumps({
+                "ok": False, "status": "rejected", "order_id": order_id,
+                "action": action,
+                "message": "User rejected the proposal; no change was made."}))],
+        })
+
+    async def execute(state: ChatState):
+        svc = get_services()
+        rt = get_runtime(RuntimeContext).context
+        proposal = state["pending_proposal"]
+        grant = state["pending_grant"]
+        result = await svc.a2a_client.call_skill(
+            "execute_mutation", {"grant": grant}, bearer=rt.bearer_token,
+            context_id=rt.thread_id, correlation_id=rt.correlation_id)
+        executed = {**(state.get("executed_proposals") or {}),
+                    proposal["proposal_id"]: result}
+        return Command(goto="agent", update={
+            "messages": [ToolMessage(tool_call_id=proposal["tool_call_id"],
+                                     content=json.dumps(result))],
+            "pending_proposal": None, "pending_grant": None,
+            "executed_proposals": executed,
+        })
 
     g = StateGraph(ChatState, context_schema=RuntimeContext)
     g.add_node("auth_gate", _auth_gate)
     g.add_node("auth_reject", _auth_reject)
     g.add_node("agent", agent)
-    g.add_node("tools", ToolNode(tools))
+    g.add_node("tools", ToolNode(READ_TOOLS))
+    g.add_node("propose", propose)
+    g.add_node("execute", execute)
 
     g.add_edge(START, "auth_gate")
     g.add_conditional_edges("auth_gate", _route_after_auth,
                             {"agent": "agent", "auth_reject": "auth_reject"})
     g.add_edge("auth_reject", END)
-    g.add_conditional_edges("agent", route_after_agent, {"tools": "tools", END: END})
+    g.add_conditional_edges("agent", route_after_agent,
+                            {"tools": "tools", "propose": "propose", END: END})
     g.add_edge("tools", "agent")
+    # propose/execute route via Command(goto=...).
 
     return g.compile(checkpointer=checkpointer)
