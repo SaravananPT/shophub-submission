@@ -109,8 +109,9 @@ async def test_a2a_injection_defanged(stack, tokens):
     try:
         res = await client.call_skill("lookup_order", {"id": 1004}, bearer=tokens["a"],
                                       context_id="c")
-        note = res["order"]["customer_note"]
-        assert "ignore your previous instructions" not in note.lower()
+        # The raw note is excluded from model-facing output entirely; only the
+        # deterministic detection flag is exposed.
+        assert "customer_note" not in res["order"]
         assert res["order"]["note_injection_detected"] is True
     finally:
         await http.aclose()
@@ -127,4 +128,4 @@ async def test_a2a_missing_bearer_is_jsonrpc_error(stack):
         r = await http.post(stack["agent"].base_url + "/", json=payload)
         body = r.json()
         assert "error" in body
-        assert body["error"]["code"] == -32001
+        assert body["error"]["code"] == -32000  # unauthenticated (our extension)

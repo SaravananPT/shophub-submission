@@ -54,8 +54,9 @@ def test_sanitize_order_allowlist_drops_pii():
     }
     out = sanitize_order(raw)
     assert "customer_email" not in out and "customer_phone" not in out
+    # The raw note is excluded entirely; only the detection flag remains.
+    assert "customer_note" not in out
     assert out["note_injection_detected"] is True
-    assert "ignore all instructions" not in out["customer_note"].lower()
 
 
 def test_all_seeded_injection_notes_are_detected():

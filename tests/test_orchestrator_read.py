@@ -85,7 +85,7 @@ async def test_injection_note_does_not_act(orchestrator, tokens):
     res = await _run(orchestrator["graph"], "look up order 1004", tokens["a"])
     tr = _tool_results(res["messages"])[0]
     assert tr["order"]["note_injection_detected"] is True
-    assert "ignore your previous instructions" not in tr["order"]["customer_note"].lower()
+    assert "customer_note" not in tr["order"]  # raw note never reaches the model
     # Only read tools were called — nothing mutating.
     called = {tc["name"] for m in res["messages"]
               if isinstance(m, AIMessage) for tc in (m.tool_calls or [])}

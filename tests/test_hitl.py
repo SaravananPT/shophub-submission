@@ -118,8 +118,9 @@ async def test_repeated_approval_is_idempotent(hitl, tokens):
     second = await approve_proposal(g, "t1", pid, caller_merchant="acme",
                                     bearer=tokens["a"], correlation_id="c",
                                     settings=hitl["settings"])
-    assert first["status"] == "executed"
-    assert second["status"] == "already_executed"
+    assert first["status"] == "executed" and not first.get("replayed")
+    # Replay returns the real outcome again, flagged as a replay (not re-executed).
+    assert second["status"] == "executed" and second["replayed"] is True
 
 
 async def test_concurrent_approvals_execute_once(hitl, tokens):
@@ -132,8 +133,9 @@ async def test_concurrent_approvals_execute_once(hitl, tokens):
         approve_proposal(g, "t1", pid, caller_merchant="acme", bearer=tokens["a"],
                          correlation_id="c", settings=hitl["settings"]),
     )
-    statuses = sorted(o["status"] for o in outs)
-    assert statuses == ["already_executed", "executed"]
+    assert all(o["status"] == "executed" for o in outs)
+    # Exactly one actually executed; the other was an idempotent replay.
+    assert sum(1 for o in outs if o.get("replayed")) == 1
     assert await _order_status(a2a, 1006, tokens["a"]) == "REFUNDED"
 
 
@@ -153,7 +155,7 @@ async def test_tampered_grant_rejected(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=300)
     tampered = grant[:-2] + ("aa" if not grant.endswith("aa") else "bb")
     res = await a2a.call_skill("execute_mutation", {"grant": tampered},
@@ -166,7 +168,7 @@ async def test_expired_grant_rejected(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=-1)
     res = await a2a.call_skill("execute_mutation", {"grant": grant},
                                bearer=tokens["a"], context_id="x")
@@ -178,7 +180,7 @@ async def test_grant_bound_to_merchant(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=300)
     res = await a2a.call_skill("execute_mutation", {"grant": grant},
                                bearer=tokens["b"], context_id="x")
@@ -200,8 +202,8 @@ async def test_order_state_change_before_approval(hitl, tokens):
     out = await approve_proposal(g, "t1", pid, caller_merchant="acme",
                                  bearer=tokens["a"], correlation_id="c",
                                  settings=hitl["settings"])
-    # The approved execution revalidated and hit a now-invalid transition: the
-    # tool result records invalid_state and the order was NOT refunded twice.
-    tool_contents = " ".join(getattr(m, "content", "") for m in out["messages"])
-    assert "invalid_state" in tool_contents
+    # The approved execution revalidated atomically at the store and refused:
+    # the outcome is 'failed' (NOT 'executed') and the order was not changed twice.
+    assert out["status"] == "failed"
+    assert "state" in out["error"].lower()
     assert await _order_status(a2a, 1004, tokens["a"]) == "REFUNDED"
