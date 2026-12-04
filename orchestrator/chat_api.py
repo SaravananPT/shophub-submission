@@ -29,6 +29,7 @@ from common.settings import load_settings
 from orchestrator.approvals import (
     ApprovalError,
     approve_proposal,
+    pending_proposal,
     reject_proposal,
 )
 from orchestrator.checkpointer import open_checkpointer
@@ -136,6 +137,14 @@ def create_app() -> FastAPI:
                     owner2 = await get_thread_merchant(graph, conv_id)
                     if not thread_access_allowed(owner2, caller_merchant):
                         yield _sse("error", {"message": "conversation belongs to another merchant"})
+                    elif await pending_proposal(graph, conv_id) is not None:
+                        # A proposal is awaiting approval; refuse ordinary chat
+                        # until it is approved or rejected (same lock as decisions).
+                        prop = await pending_proposal(graph, conv_id)
+                        yield _sse("error", {
+                            "message": "a proposal is awaiting approval; approve or "
+                                       "reject it before sending another message",
+                            "pending_proposal_id": prop["proposal_id"]})
                     else:
                         async for ev in _stream_turn(graph, payload, config, context):
                             yield ev
