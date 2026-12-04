@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 from langgraph.runtime import get_runtime
 
 from common.a2a import A2AError
+from common.correlation import log_event
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import get_services
 
@@ -22,6 +23,7 @@ MUTATION_TOOLS = {"propose_refund", "propose_cancel"}
 async def _call_skill(skill: str, args: dict) -> str:
     svc = get_services()
     rt = get_runtime(RuntimeContext).context
+    log_event("orchestrator", "a2a_call", rt.correlation_id, skill=skill)
     try:
         data = await svc.a2a_client.call_skill(
             skill, args, bearer=rt.bearer_token,

@@ -140,6 +140,15 @@ def create_app(state: StoreState | None = None) -> FastAPI:
     app = FastAPI(title="ShopHub Mock Store", version="0.1.0")
     app.state.store = state or build_state()
 
+    @app.middleware("http")
+    async def _log_correlation(request: Request, call_next):
+        # Log the forwarded correlation id so a turn is traceable into the store.
+        from common.correlation import log_event
+        log_event("store-api", "request",
+                  request.headers.get("x-correlation-id"),
+                  method=request.method, path=request.url.path)
+        return await call_next(request)
+
     @app.get("/healthz")
     def healthz() -> dict:
         return {"status": "ok"}

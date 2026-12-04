@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from common.a2a import A2AClient
+from common.correlation import log_event
 from common.llm_factory import get_chat_model
 from common.settings import load_settings
 from orchestrator.approvals import (
@@ -114,6 +115,9 @@ def create_app() -> FastAPI:
                                  correlation_id=correlation_id)
         config = {"configurable": {"thread_id": conv_id}, "recursion_limit": 25}
         payload = {"messages": [HumanMessage(content=req.message)]}
+
+        log_event("orchestrator", "chat_received", correlation_id,
+                  conversation_id=conv_id, merchant=caller_merchant)
 
         async def gen():
             yield _sse("conversation", {"conversation_id": conv_id,

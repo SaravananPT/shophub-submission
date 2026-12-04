@@ -11,6 +11,7 @@ import httpx
 from fastapi import FastAPI, Request
 
 from common import a2a
+from common.correlation import log_event
 from common.settings import load_settings
 from orders_agent.skills import OrdersAgent, StoreError
 
@@ -103,6 +104,7 @@ def create_app(store_url: str | None = None) -> FastAPI:
         context_id = message.get("contextId")
         correlation_id = (params.get("metadata") or {}).get("correlationId") \
             or request.headers.get("x-correlation-id")
+        log_event("orders-agent", "skill_invoked", correlation_id, skill=skill)
 
         try:
             result = await agent.handle(skill, args, bearer=bearer,
