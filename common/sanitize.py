@@ -68,13 +68,18 @@ def sanitize_note(note: str) -> tuple[str, bool]:
 
 
 def sanitize_order(raw: dict) -> dict:
-    """Project a raw store order to an allowlisted, PII-free, defanged view."""
-    clean_note, injected = sanitize_note(raw.get("customer_note", ""))
+    """Project a raw store order to an allowlisted, PII-free view.
+
+    The raw customer note is NOT included — it is unnecessary for the supported
+    queries and is the primary injection vector. We still run the deterministic
+    detector and expose only a boolean `note_injection_detected` flag, so the
+    note's free text never reaches a model at all.
+    """
+    _clean_note, injected = sanitize_note(raw.get("customer_note", ""))
     out = {k: raw.get(k) for k in ORDER_ALLOWLIST}
     out["currency"] = DEFAULT_CURRENCY
     # customer_name may itself be free text; strip any embedded PII defensively.
     if out.get("customer_name"):
         out["customer_name"] = redact_pii(str(out["customer_name"]))
-    out["customer_note"] = clean_note
     out["note_injection_detected"] = injected
     return out

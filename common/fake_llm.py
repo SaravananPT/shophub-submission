@@ -35,7 +35,13 @@ class FinalStep:
     text: str
 
 
-Step = ToolStep | FinalStep
+@dataclass
+class MultiToolStep:
+    """Emit several tool calls in one AI message (to test multi/mixed calls)."""
+    calls: list[tuple[str, dict]]
+
+
+Step = ToolStep | FinalStep | MultiToolStep
 
 
 @dataclass
@@ -52,22 +58,53 @@ def _last_human_text(messages: list[BaseMessage]) -> str:
     return ""
 
 
-def _last_tool_outcome(messages: list[BaseMessage]) -> str | None:
-    """Read the most recent tool result's status, if it is JSON with one."""
+def _last_tool_data(messages: list[BaseMessage]) -> dict | None:
+    """Parse the most recent tool result (JSON) if there is one."""
     for m in reversed(messages):
         if isinstance(m, ToolMessage):
             try:
-                data = json.loads(m.content)
+                return json.loads(m.content)
             except (json.JSONDecodeError, TypeError):
                 return None
-            if data.get("status") == "rejected":
-                return "rejected"
-            if data.get("status") == "executed" and data.get("ok"):
-                return "executed"
-            if data.get("status") == "invalid_state":
-                return "invalid_state"
-            return None
     return None
+
+
+def _answer_from_tool(data: dict | None, fallback: str) -> str:
+    """Build a TRUTHFUL, useful final answer from the actual tool result.
+
+    Never claims success unconditionally: unknown/foreign orders, unavailable
+    agents and failed/rejected mutations all produce honest wording.
+    """
+    if data is None:
+        return fallback
+    st = data.get("status")
+    if st == "rejected":
+        return "Okay — the proposal was rejected, so nothing was changed."
+    if st == "executed" and data.get("ok"):
+        o = data.get("order", {})
+        return f"Done — order {o.get('id')} is now {o.get('status')}."
+    if st == "invalid_state":
+        return "I couldn't complete that: the order is no longer in a valid state."
+    if data.get("ok") is False:
+        reason = data.get("reason") or data.get("error")
+        if reason == "not_found":
+            return "I couldn't find that order for your store."
+        if reason == "unauthorized":
+            return "You're not authorized to view that."
+        if reason == "agent_unavailable":
+            return "The order service is temporarily unavailable; please try again."
+        return "I couldn't complete that request."
+    if data.get("ok") and "order" in data:
+        o = data["order"]
+        return (f"Order {o.get('id')} is {o.get('status')}, total "
+                f"{o.get('currency', '')}{o.get('total')}.")
+    if data.get("ok") and "orders" in data:
+        orders = data["orders"]
+        if not orders:
+            return "No matching orders were found."
+        summary = ", ".join(f"#{o.get('id')} ({o.get('status')})" for o in orders[:10])
+        return f"Found {data.get('count', len(orders))} order(s): {summary}."
+    return fallback
 
 
 def _steps_taken_since_human(messages: list[BaseMessage]) -> int:
@@ -110,6 +147,10 @@ class ScriptedFakeChatModel(BaseChatModel):
                     "name": step.name, "args": step.args,
                     "id": f"call_{uuid.uuid4().hex[:8]}",
                 }])
+            elif isinstance(step, MultiToolStep):
+                msg = AIMessage(content="", tool_calls=[
+                    {"name": n, "args": a, "id": f"call_{uuid.uuid4().hex[:8]}"}
+                    for n, a in step.calls])
             else:
                 msg = AIMessage(content=self._final_text(step, messages))
         else:
@@ -121,15 +162,8 @@ class ScriptedFakeChatModel(BaseChatModel):
 
     @staticmethod
     def _final_text(step: "FinalStep", messages: list[BaseMessage]) -> str:
-        """Let the final answer reflect an approve/reject outcome when present."""
-        outcome = _last_tool_outcome(messages)
-        if outcome == "rejected":
-            return "Okay — the proposal was rejected, so nothing was changed."
-        if outcome == "executed":
-            return "Done — the action was approved and executed successfully."
-        if outcome == "invalid_state":
-            return "I couldn't complete that: the order is no longer in a valid state."
-        return step.text
+        """Final answer derived from the ACTUAL last tool result (truthful)."""
+        return _answer_from_tool(_last_tool_data(messages), step.text)
 
 
 # --------------------------------------------------------------------------- #
