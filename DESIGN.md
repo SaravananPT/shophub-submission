@@ -47,7 +47,9 @@ resumes with no change.
 
 ## A2A communication
 
-Hand-rolled but spec-compliant (the task permits this). The agent serves an
+Hand-rolled, implementing a **spec-aligned subset** of A2A (the task permits
+this; full-spec compliance is not claimed — see the compliance section below
+and `tests/test_a2a_sdk_interop.py`). The agent serves an
 Agent Card at `/.well-known/agent-card.json` listing its skills and advertised
 `url`. The orchestrator **discovers** the agent from the card and calls the
 advertised URL via JSON-RPC `message/send`, passing the skill + args in a data
@@ -67,8 +69,10 @@ and still genuine networked A2A.
 - **Protocol version advertised:** `0.3.0` (in the Agent Card `protocolVersion`).
 - **Transport:** JSON-RPC 2.0 over HTTP; card at `/.well-known/agent-card.json`.
 - **Methods implemented:** `message/send` (synchronous; returns a completed
-  `Task` with a typed data artifact) and `tasks/get` (authenticated — only the
-  bearer that created a task may retrieve it).
+  `Task` with a typed data artifact) and `tasks/get` (authenticated — the task
+  store records only the caller's **ownership** (merchant/user), never the raw
+  bearer, and `tasks/get` re-resolves the current caller via `/auth/me` and
+  compares it to the recorded owner before returning the task).
 - **Not implemented (documented, not claimed):** `message/stream`,
   `tasks/cancel`, `tasks/resubscribe`, push-notification config methods, and
   signed Agent Cards (JWS). Capabilities advertise `streaming:false`,
@@ -83,18 +87,33 @@ and still genuine networked A2A.
   bearer — a card cannot redirect credentials to an arbitrary host.
 - **Interoperability evidence:** protocol/structure is validated by tests
   (`test_audit_regressions.py`: envelope errors, ids, `tasks/get`, trust-check),
-  not by a claim. This is a hand-rolled, spec-aligned subset — **we do not claim
-  full A2A specification compliance.**
+  not by a claim. In addition, `tests/test_a2a_sdk_interop.py` validates our
+  Agent Card, Message and Task against the **official `a2a-sdk`** type
+  definitions (dev-only dependency). **Documented divergence:** the SDK 1.4.x
+  ships the gRPC/protobuf schema (`lf.a2a.v1`), a different representation from
+  the JSON-RPC card we serve — the shared CORE fields (name, version, skills,
+  capabilities, input/output modes) validate, while JSON-surface-only fields
+  (`protocolVersion`/`url`/`preferredTransport`) are absent from the proto
+  schema (a test pins this exact divergence). This is a hand-rolled, spec-aligned
+  subset — **we do not claim full A2A specification compliance.**
 
 ## Approval identity policy
 
 An approval is authorized at the **merchant** boundary: any authenticated staff
 token of the owning merchant may approve/reject that merchant's proposals. The
-grant also binds and records the proposing `user_id`, and binds thread/context,
-order id, action, amount, currency, prior status, a unique nonce and an expiry;
-all are HMAC-signed. The Store API re-checks prior status atomically and dedups
-on the nonce. Single-use is enforced per-process (at-most-once resume) plus
-store idempotency — **not** a distributed exactly-once guarantee (§ Limitations).
+grant binds and records the proposing `user_id`, and binds thread/context,
+order id, action, amount, currency, prior status (`current_status`), the
+explicit `target_status` (validated against the action — refund→REFUNDED,
+cancel→CANCELLED, both at proposal time and re-checked at the execute boundary),
+a unique nonce and an expiry; all are HMAC-signed. The Store API re-checks prior
+status atomically and dedups on the nonce. Single-use is enforced per-process
+(at-most-once resume) plus store idempotency — **not** a distributed
+exactly-once guarantee (§ Limitations).
+
+While a proposal is pending, ordinary chat turns on that conversation are
+refused (under the same per-thread lock as approve/reject): the caller must
+approve or reject the proposal before sending another message. This prevents a
+new turn from racing or burying a pending approval.
 
 ## Tenant isolation & credential propagation
 
@@ -121,6 +140,21 @@ state and amount at execution**, and calls the store with `Idempotency-Key =
 nonce`. Direct, un-approved calls to `execute_mutation` are refused. See
 `GUARDRAILS.md` for the full lifecycle and an explicit refusal to
 claim exactly-once.
+
+**Lost-response recovery — what is and isn't proven.** The store dedups on the
+grant nonce (`Idempotency-Key`), so *re-submitting the same grant* returns the
+original result without re-applying the mutation. Our test
+(`test_lost_response_recovery_stable_nonce`) demonstrates exactly this:
+**same-grant idempotent replay at the agent→store boundary**. It does **not**
+simulate a real network response-loss through the public `/approve` endpoint and
+automatic client retry — we do not have an end-to-end retry/recovery path on the
+approval HTTP surface. If an `/approve` call's response is lost in transit, the
+caller cannot today safely re-drive it to a guaranteed outcome: `approve_proposal`
+returns **`uncertain`** when the graph invocation raises, and a blind re-POST
+may hit the idempotent replay (safe) or a now-decided proposal (409). This
+**uncertain-outcome limitation on the public approval endpoint is a known gap**;
+closing it would need a client-supplied idempotency key on `/approve` plus a
+durable approval-attempt record. We do not claim distributed exactly-once.
 
 Persistence is a LangGraph Postgres checkpointer (async SQLite offline). A
 pending interrupt is part of the checkpoint, so after an orchestrator restart the

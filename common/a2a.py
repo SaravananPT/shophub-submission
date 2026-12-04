@@ -1,4 +1,11 @@
-"""A minimal, spec-compliant A2A (Agent-to-Agent) layer over HTTP.
+"""A minimal, spec-ALIGNED SUBSET of A2A (Agent-to-Agent) over HTTP.
+
+This implements a subset of the A2A JSON-RPC surface (protocol 0.3.0):
+`message/send` and authenticated `tasks/get`, with an Agent Card at the
+well-known path. It is NOT a full A2A implementation — streaming, task
+cancellation, push notifications and signed cards are not implemented, and
+full-spec compliance is not claimed. See DESIGN.md "A2A: implemented protocol
+version, operations & limitations" and tests/test_a2a_sdk_interop.py.
 
 The official `a2a-sdk` 1.4.x is entirely protobuf-backed; wiring it genuinely
 means hand-building `a2a_pb2` messages through a lazy, bridged API, which fights
