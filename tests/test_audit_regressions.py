@@ -226,15 +226,19 @@ async def test_lost_response_recovery_stable_nonce(graph_stack, tokens):
     settings = load_settings()
     proposal = {"proposal_id": "p7", "thread_id": "t7", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1006, "action": "refund",
-                "amount": 315.20, "currency": "USD", "current_status": "PAID"}
+                "amount": 315.20, "currency": "USD", "current_status": "PAID", "target_status": "REFUNDED"}
     grant, nonce = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=300)
 
+    # NOTE: this proves SAME-GRANT IDEMPOTENT REPLAY at the agent->store
+    # boundary (the store dedups on the nonce). It does NOT simulate a real
+    # network response-loss through the public /approve endpoint with automatic
+    # client retry; see DESIGN "Lost-response recovery" for that known gap.
     # First execution applies the refund.
     r1 = await client.call_skill("execute_mutation", {"grant": grant},
                                  bearer=tokens["a"], context_id="t7")
     assert r1["ok"] and r1["status"] == "executed"
-    # Simulate a lost response: retry the SAME grant (same nonce). The store
-    # dedups on the nonce -> same success, NOT a second mutation or a 409.
+    # Re-submit the SAME grant (same nonce). The store dedups on the nonce ->
+    # same success, NOT a second mutation or a 409.
     r2 = await client.call_skill("execute_mutation", {"grant": grant},
                                  bearer=tokens["a"], context_id="t7")
     assert r2["ok"] and r2["status"] == "executed"

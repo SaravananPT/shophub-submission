@@ -155,7 +155,7 @@ async def test_tampered_grant_rejected(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID", "target_status": "REFUNDED"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=300)
     tampered = grant[:-2] + ("aa" if not grant.endswith("aa") else "bb")
     res = await a2a.call_skill("execute_mutation", {"grant": tampered},
@@ -168,7 +168,7 @@ async def test_expired_grant_rejected(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID", "target_status": "REFUNDED"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=-1)
     res = await a2a.call_skill("execute_mutation", {"grant": grant},
                                bearer=tokens["a"], context_id="x")
@@ -180,7 +180,7 @@ async def test_grant_bound_to_merchant(hitl, tokens):
     a2a, settings = hitl["a2a"], hitl["settings"]
     proposal = {"proposal_id": "p", "thread_id": "t", "merchant_id": "acme",
                 "user_id": "staff-acme", "order_id": 1004, "action": "refund",
-                "amount": 499.0, "currency": "USD", "current_status": "PAID"}
+                "amount": 499.0, "currency": "USD", "current_status": "PAID", "target_status": "REFUNDED"}
     grant, _ = mint_grant(proposal, settings.approval_signing_key, ttl_seconds=300)
     res = await a2a.call_skill("execute_mutation", {"grant": grant},
                                bearer=tokens["b"], context_id="x")
