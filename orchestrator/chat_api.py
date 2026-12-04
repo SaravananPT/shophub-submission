@@ -1,0 +1,214 @@
+"""Chat API: the orchestrator's HTTP surface.
+
+  POST /chat                         -> SSE stream of a turn
+  POST /chat/{conversation_id}/approve  {proposal_id}
+  POST /chat/{conversation_id}/reject   {proposal_id}
+  GET  /healthz
+
+SSE events: conversation, tool_started, tool_finished, approval_required,
+message, error, done. The bearer token is request-scoped (runtime context),
+never persisted or logged.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
+
+from common.a2a import A2AClient
+from common.llm_factory import get_chat_model
+from common.settings import load_settings
+from orchestrator.approvals import (
+    ApprovalError,
+    approve_proposal,
+    reject_proposal,
+)
+from orchestrator.checkpointer import open_checkpointer
+from orchestrator.graph import build_graph
+from orchestrator.ownership import get_thread_merchant, thread_access_allowed
+from orchestrator.runtime import RuntimeContext
+from orchestrator.services import init_services
+from orchestrator.tools import MUTATION_TOOLS
+
+
+class ChatRequest(BaseModel):
+    message: str
+    conversation_id: str | None = None
+
+
+class DecisionRequest(BaseModel):
+    proposal_id: str
+
+
+def _bearer(authorization: str | None) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    return authorization.split(" ", 1)[1].strip()
+
+
+def _sse(event: str, data: dict) -> dict:
+    return {"event": event, "data": json.dumps(data)}
+
+
+def create_app() -> FastAPI:
+    settings = load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        http = httpx.AsyncClient()
+        a2a = A2AClient(http, settings.orders_agent_url)
+        init_services(http, a2a, settings.store_api_url)
+        async with open_checkpointer(settings.database_url) as cp:
+            app.state.graph = build_graph(get_chat_model(settings), cp)
+            app.state.settings = settings
+            try:
+                await a2a.fetch_agent_card()  # discover the agent at startup
+            except Exception:
+                pass
+            yield
+        await http.aclose()
+
+    app = FastAPI(title="ShopHub Orchestrator", version="0.1.0", lifespan=lifespan)
+
+    async def _resolve_caller(bearer: str) -> tuple[str | None, str | None]:
+        """Return (user, merchant) from the store; merchant may be None."""
+        from orchestrator.services import get_services
+        svc = get_services()
+        try:
+            r = await svc.http.get(svc.store_url + "/auth/me",
+                                   headers={"Authorization": f"Bearer {bearer}"}, timeout=10)
+        except Exception:
+            raise HTTPException(status_code=503, detail="auth backend unavailable")
+        if r.status_code == 401:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail="auth backend error")
+        data = r.json()
+        return data.get("user"), data.get("merchant")
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        return {"status": "ok"}
+
+    @app.post("/chat")
+    async def chat(req: ChatRequest, request: Request,
+                   authorization: str | None = Header(default=None)):
+        bearer = _bearer(authorization)
+        _user, caller_merchant = await _resolve_caller(bearer)
+        graph = request.app.state.graph
+        conv_id = req.conversation_id or f"conv-{uuid.uuid4().hex[:12]}"
+
+        owner = await get_thread_merchant(graph, conv_id)
+        if caller_merchant and not thread_access_allowed(owner, caller_merchant):
+            raise HTTPException(status_code=403, detail="conversation belongs to another merchant")
+
+        correlation_id = request.headers.get("x-correlation-id") or f"corr-{uuid.uuid4().hex[:12]}"
+        context = RuntimeContext(bearer_token=bearer, thread_id=conv_id,
+                                 correlation_id=correlation_id)
+        config = {"configurable": {"thread_id": conv_id}, "recursion_limit": 25}
+        payload = {"messages": [HumanMessage(content=req.message)]}
+
+        async def gen():
+            yield _sse("conversation", {"conversation_id": conv_id,
+                                        "correlation_id": correlation_id})
+            try:
+                async for ev in _stream_turn(graph, payload, config, context):
+                    yield ev
+            except Exception as e:  # pragma: no cover - defensive
+                yield _sse("error", {"message": str(e)})
+            yield _sse("done", {"conversation_id": conv_id})
+
+        return EventSourceResponse(gen())
+
+    @app.post("/chat/{conversation_id}/approve")
+    async def approve(conversation_id: str, req: DecisionRequest, request: Request,
+                      authorization: str | None = Header(default=None)):
+        bearer = _bearer(authorization)
+        _user, caller_merchant = await _resolve_caller(bearer)
+        if caller_merchant is None:
+            raise HTTPException(status_code=403, detail="merchantless token")
+        graph = request.app.state.graph
+        try:
+            out = await approve_proposal(
+                graph, conversation_id, req.proposal_id,
+                caller_merchant=caller_merchant, bearer=bearer,
+                correlation_id=f"corr-{uuid.uuid4().hex[:12]}",
+                settings=request.app.state.settings)
+        except ApprovalError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return _serialize_outcome(out)
+
+    @app.post("/chat/{conversation_id}/reject")
+    async def reject(conversation_id: str, req: DecisionRequest, request: Request,
+                     authorization: str | None = Header(default=None)):
+        bearer = _bearer(authorization)
+        _user, caller_merchant = await _resolve_caller(bearer)
+        if caller_merchant is None:
+            raise HTTPException(status_code=403, detail="merchantless token")
+        graph = request.app.state.graph
+        try:
+            out = await reject_proposal(
+                graph, conversation_id, req.proposal_id,
+                caller_merchant=caller_merchant, bearer=bearer,
+                correlation_id=f"corr-{uuid.uuid4().hex[:12]}")
+        except ApprovalError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return _serialize_outcome(out)
+
+    return app
+
+
+async def _stream_turn(graph, payload, config, context):
+    """Translate LangGraph node updates into SSE events as they happen."""
+    async for chunk in graph.astream(payload, config=config, context=context,
+                                     stream_mode="updates"):
+        if "__interrupt__" in chunk:
+            for intr in chunk["__interrupt__"]:
+                val = getattr(intr, "value", None)
+                if isinstance(val, dict) and val.get("type") == "approval_required":
+                    yield _sse("approval_required", val["proposal"])
+            continue
+        for node, update in chunk.items():
+            msgs = (update or {}).get("messages", []) if isinstance(update, dict) else []
+            if node == "agent":
+                for m in msgs:
+                    if isinstance(m, AIMessage) and m.tool_calls:
+                        for tc in m.tool_calls:
+                            if tc["name"] not in MUTATION_TOOLS:
+                                yield _sse("tool_started",
+                                           {"tool": tc["name"], "args": tc["args"]})
+                    elif isinstance(m, AIMessage) and m.content:
+                        yield _sse("message", {"content": m.content})
+            elif node in ("tools", "execute", "propose"):
+                for m in msgs:
+                    if isinstance(m, ToolMessage):
+                        try:
+                            result = json.loads(m.content)
+                        except (json.JSONDecodeError, TypeError):
+                            result = {"raw": m.content}
+                        tool = getattr(m, "name", None) or (
+                            "execute_mutation" if node == "execute" else "proposal")
+                        yield _sse("tool_finished", {"tool": tool, "result": result})
+            elif node == "auth_reject":
+                for m in msgs:
+                    if isinstance(m, AIMessage):
+                        yield _sse("message", {"content": m.content})
+
+
+def _serialize_outcome(out: dict) -> dict:
+    msgs = out.get("messages")
+    if msgs is not None:
+        out = {**out, "messages": [
+            {"type": m.__class__.__name__, "content": getattr(m, "content", "")}
+            for m in msgs]}
+    return out
+
+
+app = create_app()
