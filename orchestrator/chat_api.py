@@ -33,6 +33,7 @@ from orchestrator.approvals import (
 )
 from orchestrator.checkpointer import open_checkpointer
 from orchestrator.graph import build_graph
+from orchestrator.locks import thread_lock
 from orchestrator.ownership import get_thread_merchant, thread_access_allowed
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import init_services
@@ -103,11 +104,16 @@ def create_app() -> FastAPI:
                    authorization: str | None = Header(default=None)):
         bearer = _bearer(authorization)
         _user, caller_merchant = await _resolve_caller(bearer)
+        # Fail closed BEFORE the graph: a merchantless caller never enters it
+        # (so it can never blank/overwrite a thread's merchant binding).
+        if caller_merchant is None:
+            raise HTTPException(status_code=403,
+                                detail="token is valid but not associated with a merchant")
         graph = request.app.state.graph
         conv_id = req.conversation_id or f"conv-{uuid.uuid4().hex[:12]}"
 
         owner = await get_thread_merchant(graph, conv_id)
-        if caller_merchant and not thread_access_allowed(owner, caller_merchant):
+        if not thread_access_allowed(owner, caller_merchant):
             raise HTTPException(status_code=403, detail="conversation belongs to another merchant")
 
         correlation_id = request.headers.get("x-correlation-id") or f"corr-{uuid.uuid4().hex[:12]}"
@@ -122,9 +128,17 @@ def create_app() -> FastAPI:
         async def gen():
             yield _sse("conversation", {"conversation_id": conv_id,
                                         "correlation_id": correlation_id})
+            # Same per-thread lock as approve/reject: one consistent policy.
             try:
-                async for ev in _stream_turn(graph, payload, config, context):
-                    yield ev
+                async with thread_lock(conv_id):
+                    # Re-check ownership under the lock to close the concurrent
+                    # new-thread race (two merchants claiming the same id).
+                    owner2 = await get_thread_merchant(graph, conv_id)
+                    if not thread_access_allowed(owner2, caller_merchant):
+                        yield _sse("error", {"message": "conversation belongs to another merchant"})
+                    else:
+                        async for ev in _stream_turn(graph, payload, config, context):
+                            yield ev
             except Exception as e:  # pragma: no cover - defensive
                 yield _sse("error", {"message": str(e)})
             yield _sse("done", {"conversation_id": conv_id})
@@ -147,7 +161,7 @@ def create_app() -> FastAPI:
                 settings=request.app.state.settings)
         except ApprovalError as e:
             raise HTTPException(status_code=409, detail=str(e))
-        return _serialize_outcome(out)
+        return out
 
     @app.post("/chat/{conversation_id}/reject")
     async def reject(conversation_id: str, req: DecisionRequest, request: Request,
@@ -164,7 +178,7 @@ def create_app() -> FastAPI:
                 correlation_id=f"corr-{uuid.uuid4().hex[:12]}")
         except ApprovalError as e:
             raise HTTPException(status_code=409, detail=str(e))
-        return _serialize_outcome(out)
+        return out
 
     return app
 
@@ -205,14 +219,6 @@ async def _stream_turn(graph, payload, config, context):
                     if isinstance(m, AIMessage):
                         yield _sse("message", {"content": m.content})
 
-
-def _serialize_outcome(out: dict) -> dict:
-    msgs = out.get("messages")
-    if msgs is not None:
-        out = {**out, "messages": [
-            {"type": m.__class__.__name__, "content": getattr(m, "content", "")}
-            for m in msgs]}
-    return out
 
 
 app = create_app()

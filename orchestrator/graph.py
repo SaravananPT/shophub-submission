@@ -48,7 +48,15 @@ class ChatState(TypedDict):
     executed_proposals: dict
 
 
-async def _auth_gate(state: ChatState) -> dict:
+async def _auth_gate(state: ChatState):
+    """Resolve the caller's merchant and bind the thread to it ONCE.
+
+    The binding is immutable: once a thread has a merchant, auth_gate never
+    overwrites it (so a later/merchantless/cross-tenant caller can't blank or
+    hijack it). A caller whose resolved merchant doesn't match the bound
+    merchant, or who has no merchant on a new thread, is failed closed.
+    Routes via Command so merchant_id is never updated on a denial path.
+    """
     svc = get_services()
     rt = get_runtime(RuntimeContext).context
     try:
@@ -56,22 +64,28 @@ async def _auth_gate(state: ChatState) -> dict:
             svc.store_url + "/auth/me",
             headers={"Authorization": f"Bearer {rt.bearer_token}"}, timeout=10,
         )
+        resolved = resp.json().get("merchant") if resp.status_code == 200 else None
+        resolved_user = resp.json().get("user") if resp.status_code == 200 else None
     except Exception:
-        return {"merchant_id": None, "user_id": None}
-    if resp.status_code != 200:
-        return {"merchant_id": None, "user_id": None}
-    data = resp.json()
-    return {"merchant_id": data.get("merchant"), "user_id": data.get("user")}
+        resolved, resolved_user = None, None
+
+    existing = state.get("merchant_id")
+    if existing is not None:
+        # Thread already bound — keep it; only the same merchant may proceed.
+        if resolved != existing:
+            return Command(goto="auth_reject")        # no overwrite
+        return Command(goto="agent")
+    if resolved is None:
+        # New thread, caller has no merchant -> record None and fail closed.
+        return Command(goto="auth_reject", update={"merchant_id": None, "user_id": None})
+    return Command(goto="agent",
+                   update={"merchant_id": resolved, "user_id": resolved_user})
 
 
 async def _auth_reject(state: ChatState) -> dict:
     return {"messages": [AIMessage(content=(
-        "Access denied: your credentials are not linked to a merchant, "
-        "so I can't look up any orders."))]}
-
-
-def _route_after_auth(state: ChatState) -> str:
-    return "agent" if state.get("merchant_id") else "auth_reject"
+        "Access denied: your credentials are not linked to this conversation's "
+        "merchant, so I can't look up any orders."))]}
 
 
 def _mutation_tool_call(message) -> dict | None:
@@ -91,9 +105,27 @@ def build_graph(llm: BaseChatModel, checkpointer):
 
     def route_after_agent(state: ChatState) -> str:
         last = state["messages"][-1]
-        if not getattr(last, "tool_calls", None):
+        tcs = getattr(last, "tool_calls", None) or []
+        if not tcs:
             return END
-        return "propose" if _mutation_tool_call(last) else "tools"
+        muts = [tc for tc in tcs if tc["name"] in MUTATION_TOOLS]
+        if not muts:
+            return "tools"  # one or more reads: ToolNode answers each
+        if len(tcs) == 1 and len(muts) == 1:
+            return "propose"  # exactly one mutation proposal
+        # Policy: a mutation proposal must be the sole tool call in a turn.
+        # Mixed read+mutation, or multiple mutations, are unsupported.
+        return "policy_reject"
+
+    async def policy_reject(state: ChatState) -> dict:
+        # Answer EVERY tool call so message history stays valid for any model.
+        last = state["messages"][-1]
+        msgs = [ToolMessage(tool_call_id=tc["id"], content=json.dumps({
+            "ok": False, "error": "unsupported_combination",
+            "message": ("Please request one action at a time; a refund or "
+                        "cancellation must be proposed on its own.")}))
+                for tc in last.tool_calls]
+        return {"messages": msgs}
 
     async def propose(state: ChatState):
         svc = get_services()
@@ -166,14 +198,16 @@ def build_graph(llm: BaseChatModel, checkpointer):
     g.add_node("tools", ToolNode(READ_TOOLS))
     g.add_node("propose", propose)
     g.add_node("execute", execute)
+    g.add_node("policy_reject", policy_reject)
 
     g.add_edge(START, "auth_gate")
-    g.add_conditional_edges("auth_gate", _route_after_auth,
-                            {"agent": "agent", "auth_reject": "auth_reject"})
+    # auth_gate routes via Command(goto=...) to "agent" or "auth_reject".
     g.add_edge("auth_reject", END)
     g.add_conditional_edges("agent", route_after_agent,
-                            {"tools": "tools", "propose": "propose", END: END})
+                            {"tools": "tools", "propose": "propose",
+                             "policy_reject": "policy_reject", END: END})
     g.add_edge("tools", "agent")
+    g.add_edge("policy_reject", "agent")
     # propose/execute route via Command(goto=...).
 
     return g.compile(checkpointer=checkpointer)
