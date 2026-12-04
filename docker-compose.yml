@@ -1,0 +1,83 @@
+# One `docker compose up` starts the store API, the Orders A2A agent, the
+# LangGraph orchestrator and PostgreSQL. Only the orchestrator port is published;
+# the store (incl. its mutation endpoints) and the agent stay on the internal
+# network. Runs in fake-LLM mode with no API key.
+
+x-common-env: &common-env
+  # Demonstration signing key shared by orchestrator (minter) and agent
+  # (verifier). Override in a real deployment via a secrets store.
+  APPROVAL_SIGNING_KEY: ${APPROVAL_SIGNING_KEY:-dev-grant-signing-key-local-only}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: shophub
+      POSTGRES_PASSWORD: shophub
+      POSTGRES_DB: shophub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shophub -d shophub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  store-api:
+    build: .
+    command: ["uvicorn", "store_api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      STORE_MERCHANT_A_TOKEN: ${STORE_MERCHANT_A_TOKEN:-demo-merchant-a-token-local-only}
+      STORE_MERCHANT_B_TOKEN: ${STORE_MERCHANT_B_TOKEN:-demo-merchant-b-token-local-only}
+      STORE_NO_MERCHANT_TOKEN: ${STORE_NO_MERCHANT_TOKEN:-demo-no-merchant-token-local-only}
+    # No ports published: internal only (mutation endpoints are not public).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  orders-agent:
+    build: .
+    command: ["uvicorn", "orders_agent.server:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: *common-env
+      STORE_API_URL: http://store-api:8000
+    depends_on:
+      store-api:
+        condition: service_healthy
+    # No ports published: reachable only by the orchestrator over A2A.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8001/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  orchestrator:
+    build: .
+    command: ["uvicorn", "orchestrator.chat_api:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      <<: *common-env
+      STORE_API_URL: http://store-api:8000
+      ORDERS_AGENT_URL: http://orders-agent:8001
+      DATABASE_URL: postgresql://shophub:shophub@postgres:5432/shophub
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+    ports:
+      - "8002:8002"   # the only public surface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      store-api:
+        condition: service_healthy
+      orders-agent:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8002/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

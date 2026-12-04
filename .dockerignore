@@ -1,0 +1,11 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+*.sqlite
+*.sqlite-*
+shophub_checkpoints*
+.env
+.DS_Store
