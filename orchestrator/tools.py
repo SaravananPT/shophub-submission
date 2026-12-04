@@ -11,6 +11,7 @@ import json
 from langchain_core.tools import tool
 from langgraph.runtime import get_runtime
 
+from common.a2a import A2AError
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import get_services
 
@@ -21,10 +22,14 @@ MUTATION_TOOLS = {"propose_refund", "propose_cancel"}
 async def _call_skill(skill: str, args: dict) -> str:
     svc = get_services()
     rt = get_runtime(RuntimeContext).context
-    data = await svc.a2a_client.call_skill(
-        skill, args, bearer=rt.bearer_token,
-        context_id=rt.thread_id, correlation_id=rt.correlation_id,
-    )
+    try:
+        data = await svc.a2a_client.call_skill(
+            skill, args, bearer=rt.bearer_token,
+            context_id=rt.thread_id, correlation_id=rt.correlation_id,
+        )
+    except A2AError as e:
+        # Surface transport failures to the model as data, not as a crash.
+        data = {"ok": False, "error": "agent_unavailable", "detail": str(e)}
     return json.dumps(data)
 
 

@@ -160,12 +160,15 @@ class A2AClient:
     async def fetch_agent_card(self) -> dict:
         """GET the well-known Agent Card and cache it (one network discovery)."""
         if self._card is None:
-            resp = await self._http.get(
-                self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
-                timeout=self._default_timeout,
-            )
-            resp.raise_for_status()
-            self._card = resp.json()
+            try:
+                resp = await self._http.get(
+                    self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
+                    timeout=self._default_timeout,
+                )
+                resp.raise_for_status()
+                self._card = resp.json()
+            except httpx.HTTPError as e:
+                raise A2AError(f"agent discovery failed: {e}") from e
         return self._card
 
     @property
@@ -197,11 +200,14 @@ class A2AClient:
         if correlation_id:
             headers["X-Correlation-Id"] = correlation_id
 
-        resp = await self._http.post(
-            endpoint, json=payload, headers=headers,
-            timeout=timeout or self._default_timeout,
-        )
-        resp.raise_for_status()
+        try:
+            resp = await self._http.post(
+                endpoint, json=payload, headers=headers,
+                timeout=timeout or self._default_timeout,
+            )
+            resp.raise_for_status()
+        except httpx.HTTPError as e:  # connect error, timeout, 5xx, etc.
+            raise A2AError(f"A2A call to {skill_name} failed: {e}") from e
         body = resp.json()
 
         if "error" in body:
