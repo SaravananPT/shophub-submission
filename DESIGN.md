@@ -35,7 +35,8 @@ calls a mock store that owns authorization and tenancy.
 2. `auth_gate` fails closed if there is no merchant.
 3. `agent` (LLM) emits a tool call. Read tools call the Orders Agent over A2A
    with `T` forwarded unchanged; the agent calls the store, sanitizes the result
-   (drops email/phone, defangs injection), and returns a typed artifact.
+   (allowlist only — drops email/phone AND the raw customer note, keeping just a
+   boolean injection-detected flag), and returns a typed artifact.
 4. `agent` produces the final answer. SSE streams `tool_started`,
    `tool_finished`, `message`, `done`.
 
@@ -60,6 +61,40 @@ hand-constructing protobuf messages through a lazy, bridged API — heavy and ha
 to explain line-by-line. The envelope we need (card + JSON-RPC + Task/Artifact)
 is small and well-specified, so hand-rolling it is simpler, fully explainable,
 and still genuine networked A2A.
+
+## A2A: implemented protocol version, operations & limitations
+
+- **Protocol version advertised:** `0.3.0` (in the Agent Card `protocolVersion`).
+- **Transport:** JSON-RPC 2.0 over HTTP; card at `/.well-known/agent-card.json`.
+- **Methods implemented:** `message/send` (synchronous; returns a completed
+  `Task` with a typed data artifact) and `tasks/get` (authenticated — only the
+  bearer that created a task may retrieve it).
+- **Not implemented (documented, not claimed):** `message/stream`,
+  `tasks/cancel`, `tasks/resubscribe`, push-notification config methods, and
+  signed Agent Cards (JWS). Capabilities advertise `streaming:false`,
+  `pushNotifications:false`.
+- **Validation:** envelopes are checked (jsonrpc version, method type, params
+  object), request ids are echoed, malformed input returns controlled JSON-RPC
+  errors (`-32700/-32600/-32601/-32602`), and no uncaught exception escapes
+  (last-resort `-32603`). Auth uses our extension code `-32000`; `-32001` is the
+  A2A `TaskNotFoundError`.
+- **Credential safety:** the client validates the card's advertised `url` is on
+  the **same origin** as the configured trusted agent before forwarding the
+  bearer — a card cannot redirect credentials to an arbitrary host.
+- **Interoperability evidence:** protocol/structure is validated by tests
+  (`test_audit_regressions.py`: envelope errors, ids, `tasks/get`, trust-check),
+  not by a claim. This is a hand-rolled, spec-aligned subset — **we do not claim
+  full A2A specification compliance.**
+
+## Approval identity policy
+
+An approval is authorized at the **merchant** boundary: any authenticated staff
+token of the owning merchant may approve/reject that merchant's proposals. The
+grant also binds and records the proposing `user_id`, and binds thread/context,
+order id, action, amount, currency, prior status, a unique nonce and an expiry;
+all are HMAC-signed. The Store API re-checks prior status atomically and dedups
+on the nonce. Single-use is enforced per-process (at-most-once resume) plus
+store idempotency — **not** a distributed exactly-once guarantee (§ Limitations).
 
 ## Tenant isolation & credential propagation
 
@@ -133,6 +168,18 @@ idempotent on replay.
 - **One real provider (Gemini) + fake**, per the brief; no RAG/vector/UI.
 - The eval harness shares one store, so cases that mutate (E5) affect later
   case expectations — handled by design, noted in the harness.
+- A2A is a hand-rolled, spec-aligned subset (`message/send` + authenticated
+  `tasks/get`); streaming, cancel, push and signed cards are not implemented and
+  full-spec compliance is not claimed.
+
+## Production notes (not configured for this demo)
+
+The demo is local-only: the three bearer tokens and the `APPROVAL_SIGNING_KEY`
+are clearly-labelled local placeholders, and the orchestrator port is bound to
+`127.0.0.1`. A real deployment must: load all tokens/keys from a secrets store
+(never the repo or env defaults), terminate TLS in front of the orchestrator,
+keep the store and agent on a private network, and run the orchestrator as a
+single writer per thread (or add DB-level approval locking) before scaling out.
 
 ## With another week
 

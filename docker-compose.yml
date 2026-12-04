@@ -65,7 +65,9 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
     ports:
-      - "8002:8002"   # the only public surface
+      # Bound to localhost only (demo). Production requires a TLS-terminating
+      # proxy in front and generated secrets (see README "Production notes").
+      - "127.0.0.1:8002:8002"   # the only published surface
     depends_on:
       postgres:
         condition: service_healthy

@@ -137,6 +137,24 @@ Tests and the eval harness still run in fake mode with no key.
 - **Real Gemini errors** — confirm `GOOGLE_API_KEY` is set and
   `langchain-google-genai>=4.5.4`.
 
+## Production notes
+
+This is a **local demo**, hardened but not production-configured:
+
+- The three bearer tokens and `APPROVAL_SIGNING_KEY` are clearly-labelled
+  **local-only placeholders**. Production must load them from a secrets store and
+  never from the repo or env defaults.
+- The orchestrator port is published on **`127.0.0.1` only**. Production needs a
+  **TLS-terminating** proxy in front; the store (incl. mutation endpoints) and
+  the agent stay on a private network.
+- Approval at-most-once is enforced per orchestrator process. Scaling to multiple
+  orchestrator replicas requires DB-level approval locking (see `DESIGN.md`).
+- A2A is a spec-aligned subset: `message/send` + authenticated `tasks/get` over
+  JSON-RPC 2.0 (protocol `0.3.0`). Streaming/cancel/push/signed-cards are not
+  implemented; full-spec compliance is not claimed. The client refuses to forward
+  the bearer unless the discovered card endpoint is same-origin as the configured
+  trusted agent.
+
 ## AI assistance
 
 Developed with the assistance of Claude Code (Anthropic). See `DESIGN.md`.
