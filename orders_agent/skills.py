@@ -64,6 +64,18 @@ class OrdersAgent:
         except httpx.HTTPError as e:
             raise StoreError(f"store request failed: {e}") from e
 
+    async def resolve_identity(self, *, bearer: str,
+                               correlation_id: str | None = None) -> dict | None:
+        """Resolve the caller's {user, merchant} via /auth/me, or None if the
+        token is invalid. Used to record task ownership WITHOUT retaining the
+        raw bearer, and to revalidate the caller on tasks/get."""
+        resp = await self._get("/auth/me", bearer=bearer, params=None,
+                               correlation_id=correlation_id)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        return {"user": data.get("user"), "merchant": data.get("merchant")}
+
     # -- Skills ------------------------------------------------------------- #
     async def lookup_order(self, args: dict, *, bearer: str, correlation_id=None) -> dict:
         order_id = args.get("id") or args.get("order_id")
@@ -128,6 +140,12 @@ class OrdersAgent:
             grant = verify_grant(token, self._signing_key)
         except GrantError as e:
             return {"ok": False, "error": f"invalid grant: {e}"}
+
+        # Action <-> target_status consistency (defence in depth: the grant is
+        # signed, but we still refuse a grant whose target doesn't match action).
+        expected_target = {"refund": "REFUNDED", "cancel": "CANCELLED"}.get(grant["action"])
+        if expected_target is None or grant.get("target_status") != expected_target:
+            return {"ok": False, "error": "grant action/target_status mismatch"}
 
         # Re-resolve the caller from the forwarded token and bind to the grant.
         me = await self._get("/auth/me", bearer=bearer, params=None,

@@ -124,8 +124,10 @@ def create_app(store_url: str | None = None) -> FastAPI:
                     return a2a.jsonrpc_error(req_id, a2a.ERR_INTERNAL, str(e))
                 task = a2a.make_task_result(context_id=context_id, artifact_data=result,
                                             artifact_name=f"{skill}_result")
-                # Store for authenticated tasks/get, keyed to the creating bearer.
-                request.app.state.tasks[task["id"]] = {"task": task, "bearer": bearer}
+                # Record OWNERSHIP (merchant/user), never the raw bearer token.
+                owner = await agent.resolve_identity(bearer=bearer,
+                                                     correlation_id=correlation_id)
+                request.app.state.tasks[task["id"]] = {"task": task, "owner": owner}
                 return a2a.jsonrpc_result(req_id, task)
 
             if method == "tasks/get":
@@ -134,9 +136,17 @@ def create_app(store_url: str | None = None) -> FastAPI:
                     return a2a.jsonrpc_error(req_id, a2a.ERR_INVALID_PARAMS,
                                              "Expected params.id")
                 entry = request.app.state.tasks.get(task_id)
-                # Authenticated retrieval: only the bearer that created the task
-                # may read it (prevents cross-tenant task access).
-                if entry is None or entry["bearer"] != bearer:
+                if entry is None:
+                    return a2a.jsonrpc_error(req_id, a2a.ERR_TASK_NOT_FOUND,
+                                             "Task not found")
+                # Revalidate the CURRENT caller via /auth/me and compare against
+                # the recorded owner (merchant + user) — no stored bearer.
+                caller = await agent.resolve_identity(bearer=bearer,
+                                                      correlation_id=correlation_id)
+                owner = entry["owner"]
+                if (caller is None or owner is None
+                        or caller.get("merchant") != owner.get("merchant")
+                        or caller.get("user") != owner.get("user")):
                     return a2a.jsonrpc_error(req_id, a2a.ERR_TASK_NOT_FOUND,
                                              "Task not found")
                 return a2a.jsonrpc_result(req_id, entry["task"])
