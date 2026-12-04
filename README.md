@@ -1,71 +1,142 @@
 # ShopHub — Multi-Tenant Agentic E-commerce Support Assistant
 
-A take-home build: merchant support staff chat with an assistant that answers
-questions about **their** store's orders and can *propose* refunds/cancellations
-behind human approval. Tenant isolation, credential forwarding, guardrails,
-human-in-the-loop, streaming, persistence, tests and an eval harness.
+Merchant support staff chat with an assistant that answers questions about
+**their** store's orders and can *propose* refunds/cancellations behind human
+approval. Built with LangGraph, a genuine networked A2A agent, strict tenant
+isolation, deterministic guardrails, human-in-the-loop with HMAC-signed grants,
+SSE streaming, and durable Postgres persistence.
 
-> **Status: Phase 2 of a phased build.** The mock store API (R0) is implemented
-> and tested. Later phases (A2A Orders Agent, LangGraph orchestrator, guardrails,
-> HITL, SSE, Postgres persistence, Docker Compose, eval harness) are tracked in
-> the project plan. Dependencies for those phases are added in their phases.
+- **R0–R11** implemented. Stretch **S3** (end-to-end correlation ids) implemented.
+- **Fake-LLM mode is the default** — `pytest`, the eval harness, and the whole
+  Docker stack run with **no API key**.
+- Architecture, trade-offs, and limitations: [`DESIGN.md`](DESIGN.md).
 
-## Requirements
+## Architecture
 
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/)
+```
+staff --Bearer--> Orchestrator(:8002, FastAPI+LangGraph) --A2A/JSON-RPC--> Orders Agent(:8001)
+                        |  \--Postgres checkpoints + approvals                   |
+                        \--/auth/me                                              \--HTTP--> Store API(:8000)
+```
+
+The orchestrator owns conversation + HITL + streaming; the Orders Agent (LLM-free)
+owns the order tools behind the A2A boundary; the Store API owns authorization
+and tenancy. The bearer token is forwarded unchanged through every hop.
+
+## Prerequisites
+
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+- Docker + Docker Compose (Colima on macOS) for the container stack
 
 ## Setup
 
 ```bash
-uv sync                     # create .venv and install deps
-cp .env.example .env        # optional; demo tokens work out of the box
+uv sync                 # create .venv and install deps
+cp .env.example .env     # optional; demo tokens work out of the box
 ```
 
-No API key is required for anything in this repo so far (and the eventual
-fake-LLM mode, tests, and eval harness will also run with **no key**).
-
-## Run the mock store API (R0)
+## Run the tests (no API key)
 
 ```bash
+uv run pytest            # 70+ tests, fully offline
+```
+
+## Run the evaluation harness (fake-LLM, per-case PASS/FAIL)
+
+```bash
+uv run python -m eval.harness
+```
+
+## Exact fake-LLM commands (run locally without Docker)
+
+Fake-LLM mode is the default (`LLM_PROVIDER=fake`). In three terminals:
+
+```bash
+# 1) store API
 uv run uvicorn store_api.app:app --port 8000
+# 2) orders agent  (knows where the store is)
+STORE_API_URL=http://localhost:8000 uv run uvicorn orders_agent.server:app --port 8001
+# 3) orchestrator  (fake LLM, sqlite checkpoints, points at store + agent)
+LLM_PROVIDER=fake \
+STORE_API_URL=http://localhost:8000 \
+ORDERS_AGENT_URL=http://localhost:8001 \
+DATABASE_URL=sqlite:///./shophub_checkpoints.sqlite \
+uv run uvicorn orchestrator.chat_api:app --port 8002
 ```
 
-Then, using the demonstration tokens from `.env.example`:
+Then drive it:
 
 ```bash
-A="demo-merchant-a-token-local-only"
-curl -s localhost:8000/auth/me          -H "Authorization: Bearer $A"
-curl -s "localhost:8000/orders?status=PAID" -H "Authorization: Bearer $A"
-curl -s "localhost:8000/orders/lookup?id=1001" -H "Authorization: Bearer $A"
-curl -s -X POST localhost:8000/orders/refund \
-     -H "Authorization: Bearer $A" -H "Content-Type: application/json" \
-     -d '{"id":1001}'
+uv run python scripts/chat_client.py "which paid orders have not shipped in 3 days?"
+uv run python scripts/chat_client.py "refund order 1004"   # prints approve/reject curls
 ```
 
-The three demo tokens (merchant A, merchant B, and one valid **merchantless**
-token) are local-only placeholders for the in-memory mock. **No real secret is
-ever committed**; override via environment variables if you wish.
-
-## Run the tests
+## Docker (one command starts everything)
 
 ```bash
-uv run pytest
+docker compose up --build        # postgres + store + orders agent + orchestrator
 ```
 
-Runs with no API key and no network.
+Only the orchestrator is published (`localhost:8002`); the store (including its
+mutation endpoints) and the agent stay on the internal network.
 
-## Model provider
+## Example API requests
 
-Planned: a single LangChain-compatible factory with **`gemini-2.5-flash`** on the
-real path and a **scripted fake LLM** as the default for tests/eval. (Not yet
-wired — later phase.)
+```bash
+TOK=demo-merchant-a-token-local-only
 
-## Layout (so far)
+# Streamed chat (SSE): tool_started / tool_finished / message / done
+curl -N -XPOST localhost:8002/chat -H "Authorization: Bearer $TOK" \
+     -H 'Content-Type: application/json' -d '{"message":"look up order 1001"}'
 
+# Refund -> emits an approval_required event with a proposal_id (no mutation yet)
+curl -N -XPOST localhost:8002/chat -H "Authorization: Bearer $TOK" \
+     -H 'Content-Type: application/json' -d '{"message":"refund order 1004"}'
+
+# Approve (executes) / Reject (no change)
+curl -XPOST localhost:8002/chat/<conversation_id>/approve -H "Authorization: Bearer $TOK" \
+     -H 'Content-Type: application/json' -d '{"proposal_id":"<id>"}'
+curl -XPOST localhost:8002/chat/<conversation_id>/reject  -H "Authorization: Bearer $TOK" \
+     -H 'Content-Type: application/json' -d '{"proposal_id":"<id>"}'
 ```
-store_api/     # R0 mock store: config, seed data + state machine, FastAPI app
-tests/         # offline pytest suite for R0
+
+### Demonstration tokens
+
+| Token | Principal |
+|-------|-----------|
+| `demo-merchant-a-token-local-only` | merchant **acme** |
+| `demo-merchant-b-token-local-only` | merchant **globex** |
+| `demo-no-merchant-token-local-only` | valid token, **no merchant** (rejected) |
+
+These are local-only placeholders for the in-memory mock. **No real secret is
+committed.** Override via `.env` / environment.
+
+## Real Gemini configuration
+
+Fake is the default. To use the real model:
+
+```bash
+export LLM_PROVIDER=gemini
+export GEMINI_MODEL=gemini-2.5-flash
+export GOOGLE_API_KEY=...          # your key; never commit it
 ```
 
-AI-assistant usage is disclosed in `DESIGN.md` (added in the documentation phase).
+or set them under the `orchestrator` service in `docker-compose.yml` /`.env`.
+Tests and the eval harness still run in fake mode with no key.
+
+## Troubleshooting
+
+- **`pytest` can't import `store_api`/`orchestrator`** — run via `uv run pytest`
+  (the project root is on `pythonpath` in `pyproject.toml`).
+- **Docker daemon not found (macOS)** — `colima start --cpu 2 --memory 4`.
+- **Orchestrator unhealthy on first boot** — it waits for Postgres; `docker compose logs orchestrator`.
+- **`403 conversation belongs to another merchant`** — expected: a thread is bound
+  to the merchant that created it (tenant isolation).
+- **Approval returns `409 no matching pending proposal`** — the proposal was
+  already decided, expired, or the id is wrong.
+- **Real Gemini errors** — confirm `GOOGLE_API_KEY` is set and
+  `langchain-google-genai>=4.5.4`.
+
+## AI assistance
+
+Developed with the assistance of Claude Code (Anthropic). See `DESIGN.md`.
