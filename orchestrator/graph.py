@@ -95,6 +95,18 @@ def _mutation_tool_call(message) -> dict | None:
     return None
 
 
+# The order status each action is expected to produce. Used to stamp an
+# explicit target_status on proposals and to assert action/target consistency.
+ACTION_TARGET_STATUS = {"refund": "REFUNDED", "cancel": "CANCELLED"}
+
+
+def target_status_for(action: str) -> str:
+    target = ACTION_TARGET_STATUS.get(action)
+    if target is None:
+        raise ValueError(f"unknown mutation action {action!r}")
+    return target
+
+
 def build_graph(llm: BaseChatModel, checkpointer):
     llm_with_tools = llm.bind_tools(ALL_TOOLS)
 
@@ -152,6 +164,9 @@ def build_graph(llm: BaseChatModel, checkpointer):
             "user_id": state.get("user_id"),
             "order_id": order_id,
             "action": action,
+            # Explicit expected transition, validated against the action so a
+            # proposal can't advertise a target inconsistent with what it does.
+            "target_status": target_status_for(action),
             "amount": order["total"],
             "currency": order.get("currency", "USD"),
             "current_status": order["status"],
