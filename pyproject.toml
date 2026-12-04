@@ -3,11 +3,17 @@ name = "shophub"
 version = "0.1.0"
 description = "ShopHub — multi-tenant agentic e-commerce support assistant (take-home)"
 requires-python = ">=3.11,<3.13"
-# Phase 2 runtime deps only. Later-phase deps (langgraph, a2a-sdk,
-# langgraph-checkpoint-postgres, langchain-google-genai, sse-starlette)
-# are added in their own phases to keep the lockfile honest and incremental.
+# Runtime deps. Added incrementally per phase (hand-rolled A2A, so no a2a-sdk).
 dependencies = [
     "fastapi>=0.115,<1.0",
+    "langchain-core>=0.3",
+    "langchain-google-genai>=4.5.4",
+    "langgraph>=1.0,<2",
+    "langgraph-checkpoint-postgres>=3.0,<4",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "psycopg[binary]>=3.1",
+    "python-dotenv>=1.0",
+    "sse-starlette>=2.0",
     "uvicorn[standard]>=0.30",
 ]
 

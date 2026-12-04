@@ -1,0 +1,218 @@
+"""A minimal, spec-compliant A2A (Agent-to-Agent) layer over HTTP.
+
+The official `a2a-sdk` 1.4.x is entirely protobuf-backed; wiring it genuinely
+means hand-building `a2a_pb2` messages through a lazy, bridged API, which fights
+the "explain every line" and "no unnecessary abstraction" constraints of this
+task. The assignment explicitly permits the alternative: *"You may use the
+a2a-sdk package or hand-roll the envelope."* So this module implements the A2A
+wire contract directly:
+
+  * Agent Card served at `/.well-known/agent-card.json`
+  * JSON-RPC 2.0 endpoint, method `message/send`
+  * Message / Part / Task / Artifact JSON shapes per the A2A schema
+  * contextId (conversation thread), taskId, and typed data artifacts
+
+The orchestrator **discovers** the agent by fetching its card and then calling
+the card's advertised `url` — it never imports the agent's logic.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import httpx
+
+JSONRPC_VERSION = "2.0"
+A2A_PROTOCOL_VERSION = "0.3.0"
+AGENT_CARD_WELL_KNOWN_PATH = "/.well-known/agent-card.json"
+DEFAULT_RPC_PATH = "/"
+
+# Custom JSON-RPC error codes (outside the reserved -32768..-32000 core set
+# where sensible); transport/auth problems are JSON-RPC errors, while business
+# failures (order not found, bad grant) are returned as data in a Task.
+ERR_PARSE = -32700
+ERR_INVALID_REQUEST = -32600
+ERR_METHOD_NOT_FOUND = -32601
+ERR_INVALID_PARAMS = -32602
+ERR_INTERNAL = -32603
+ERR_UNAUTHENTICATED = -32001
+
+
+# --------------------------------------------------------------------------- #
+# Part / Message / Task builders (A2A JSON shapes)                            #
+# --------------------------------------------------------------------------- #
+def text_part(text: str) -> dict:
+    return {"kind": "text", "text": text}
+
+
+def data_part(data: dict) -> dict:
+    return {"kind": "data", "data": data}
+
+
+def get_data_part(message_or_artifact: dict) -> dict | None:
+    """Return the `data` payload of the first data part, if any."""
+    for part in message_or_artifact.get("parts", []):
+        if part.get("kind") == "data":
+            return part.get("data")
+    return None
+
+
+def make_message(parts: list[dict], *, role: str = "user",
+                 context_id: str | None = None, message_id: str | None = None) -> dict:
+    msg = {
+        "kind": "message",
+        "role": role,
+        "messageId": message_id or str(uuid.uuid4()),
+        "parts": parts,
+    }
+    if context_id:
+        msg["contextId"] = context_id
+    return msg
+
+
+def make_task_result(*, context_id: str | None, artifact_data: dict,
+                     artifact_name: str, state: str = "completed",
+                     task_id: str | None = None) -> dict:
+    """Build a completed A2A Task carrying one typed data artifact."""
+    return {
+        "kind": "task",
+        "id": task_id or str(uuid.uuid4()),
+        "contextId": context_id or str(uuid.uuid4()),
+        "status": {"state": state},
+        "artifacts": [
+            {
+                "artifactId": str(uuid.uuid4()),
+                "name": artifact_name,
+                "parts": [data_part(artifact_data)],
+            }
+        ],
+    }
+
+
+def jsonrpc_result(req_id: Any, result: dict) -> dict:
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "result": result}
+
+
+def jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict:
+    err: dict = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": err}
+
+
+# --------------------------------------------------------------------------- #
+# Agent Card builder                                                          #
+# --------------------------------------------------------------------------- #
+def build_agent_card(*, name: str, description: str, url: str, version: str,
+                     skills: list[dict]) -> dict:
+    """A2A Agent Card. `url` is the advertised JSON-RPC endpoint clients call."""
+    return {
+        "protocolVersion": A2A_PROTOCOL_VERSION,
+        "name": name,
+        "description": description,
+        "url": url,
+        "preferredTransport": "JSONRPC",
+        "version": version,
+        "capabilities": {"streaming": False, "pushNotifications": False},
+        "defaultInputModes": ["application/json", "text/plain"],
+        "defaultOutputModes": ["application/json"],
+        "skills": skills,
+    }
+
+
+def skill(skill_id: str, name: str, description: str,
+          examples: list[str] | None = None) -> dict:
+    return {
+        "id": skill_id,
+        "name": name,
+        "description": description,
+        "tags": ["orders"],
+        "examples": examples or [],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Client: discovery + message/send                                            #
+# --------------------------------------------------------------------------- #
+class A2AError(Exception):
+    """Transport- or protocol-level A2A failure (JSON-RPC error or bad reply)."""
+
+    def __init__(self, message: str, *, code: int | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+class A2AClient:
+    """Discovers a remote agent from its card and calls skills over JSON-RPC.
+
+    One shared httpx client, NO default auth header — the bearer is attached
+    per call so credentials are request-scoped and never cross users.
+    """
+
+    def __init__(self, http: httpx.AsyncClient, base_url: str,
+                 *, default_timeout: float = 10.0):
+        self._http = http
+        self._base_url = base_url.rstrip("/")
+        self._card: dict | None = None
+        self._default_timeout = default_timeout
+
+    async def fetch_agent_card(self) -> dict:
+        """GET the well-known Agent Card and cache it (one network discovery)."""
+        if self._card is None:
+            resp = await self._http.get(
+                self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
+                timeout=self._default_timeout,
+            )
+            resp.raise_for_status()
+            self._card = resp.json()
+        return self._card
+
+    @property
+    def cached_card(self) -> dict | None:
+        return self._card
+
+    async def call_skill(self, skill_name: str, args: dict, *, bearer: str,
+                         context_id: str | None = None,
+                         correlation_id: str | None = None,
+                         timeout: float | None = None) -> dict:
+        """Invoke one remote skill; return the artifact's data payload."""
+        card = await self.fetch_agent_card()
+        endpoint = card["url"]  # discovered, not hard-coded
+
+        message = make_message(
+            [data_part({"skill": skill_name, "args": args})],
+            context_id=context_id,
+        )
+        payload = {
+            "jsonrpc": JSONRPC_VERSION,
+            "id": str(uuid.uuid4()),
+            "method": "message/send",
+            "params": {"message": message, "metadata": {}},
+        }
+        if correlation_id:
+            payload["params"]["metadata"]["correlationId"] = correlation_id
+
+        headers = {"Authorization": f"Bearer {bearer}"}
+        if correlation_id:
+            headers["X-Correlation-Id"] = correlation_id
+
+        resp = await self._http.post(
+            endpoint, json=payload, headers=headers,
+            timeout=timeout or self._default_timeout,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+
+        if "error" in body:
+            err = body["error"]
+            raise A2AError(err.get("message", "A2A error"), code=err.get("code"))
+
+        task = body.get("result", {})
+        artifacts = task.get("artifacts", [])
+        if not artifacts:
+            raise A2AError("A2A task returned no artifacts")
+        data = get_data_part(artifacts[0])
+        if data is None:
+            raise A2AError("A2A artifact had no data part")
+        return data
