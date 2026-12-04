@@ -37,7 +37,9 @@ _ORDER_NOT_FOUND = "Order not found"  # identical for unknown AND foreign orders
 
 
 class MutationRequest(BaseModel):
-    id: int  # the only client-supplied field; merchant is NEVER taken from here
+    id: int  # merchant is NEVER taken from the body; only `id` + optional guard
+    # Optional prior-status assertion from a signed grant, re-checked atomically.
+    expected_status: str | None = None
 
 
 def _parse_bearer(authorization: str | None) -> str | None:
@@ -87,21 +89,29 @@ async def _mutate(
     principal: Principal,
     order_id: int,
     action: str,
+    expected_status: str | None,
     idempotency_key: str | None,
 ) -> dict:
     """Atomically validate and apply a refund/cancel for the caller's merchant.
 
-    The whole read-check-write-record sequence runs under one lock so state
-    validation and the transition are atomic within this process.
+    Order of checks (all under one lock, so validation + transition are atomic):
+      1. idempotent replay — scoped to the authenticated merchant, so a cached
+         result is only ever returned to the principal that created it;
+      2. ownership — unknown/foreign orders are an identical 404 (no disclosure);
+      3. expected-state — if the caller asserts the order's prior status
+         (from a signed grant), it is re-checked here atomically (closes the
+         read-then-mutate TOCTOU gap);
+      4. transition legality.
     """
     allowed_from = can_refund if action == "refund" else can_cancel
     target = OrderStatus.REFUNDED if action == "refund" else OrderStatus.CANCELLED
 
     async with state.lock:
-        # Idempotent replay: a repeat with the same key returns the recorded
-        # result WITHOUT re-applying (safe recovery when a response was lost).
-        if idempotency_key is not None:
-            recorded = state.idempotency.get(idempotency_key)
+        # (1) Idempotent replay, keyed by (merchant, key) so it can never leak
+        # another merchant's recorded result.
+        ledger_key = (principal.merchant_id, idempotency_key) if idempotency_key else None
+        if ledger_key is not None:
+            recorded = state.idempotency.get(ledger_key)
             if recorded is not None:
                 if recorded["action"] != action or recorded["id"] != order_id:
                     raise HTTPException(
@@ -110,11 +120,20 @@ async def _mutate(
                     )
                 return recorded["body"]
 
+        # (2) Ownership — validated BEFORE any further processing.
         order = state.orders.get(order_id)
-        # Unknown OR foreign -> identical 404 (no cross-tenant disclosure).
         if order is None or order.merchant != principal.merchant_id:
             raise HTTPException(status_code=404, detail=_ORDER_NOT_FOUND)
 
+        # (3) Expected-state (atomic). Only applied when the caller asserts it.
+        if expected_status is not None and order.status.value != expected_status:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Order no longer in expected state {expected_status} "
+                       f"(now {order.status.value})",
+            )
+
+        # (4) Transition legality.
         if not allowed_from(order.status):
             raise HTTPException(
                 status_code=409,
@@ -127,8 +146,8 @@ async def _mutate(
             "message": f"Order {action}ed",
             "order": _order_json(order),
         }
-        if idempotency_key is not None:
-            state.idempotency[idempotency_key] = {
+        if ledger_key is not None:
+            state.idempotency[ledger_key] = {
                 "action": action,
                 "id": order_id,
                 "body": body,
@@ -194,7 +213,8 @@ def create_app(state: StoreState | None = None) -> FastAPI:
     ) -> dict:
         return await _mutate(
             state=state, principal=principal, order_id=body.id,
-            action="refund", idempotency_key=idempotency_key,
+            action="refund", expected_status=body.expected_status,
+            idempotency_key=idempotency_key,
         )
 
     @app.post("/orders/cancel")
@@ -206,7 +226,8 @@ def create_app(state: StoreState | None = None) -> FastAPI:
     ) -> dict:
         return await _mutate(
             state=state, principal=principal, order_id=body.id,
-            action="cancel", idempotency_key=idempotency_key,
+            action="cancel", expected_status=body.expected_status,
+            idempotency_key=idempotency_key,
         )
 
     return app

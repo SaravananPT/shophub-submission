@@ -152,8 +152,12 @@ class OrdersAgent:
         action = grant["action"]
         path = "/orders/refund" if action == "refund" else "/orders/cancel"
         # Idempotency-Key = grant nonce -> duplicate/retried mutations dedupe.
-        resp = await self._post(path, {"id": grant["order_id"]}, bearer=bearer,
-                                correlation_id=correlation_id,
+        # expected_status = the signed prior status -> atomic TOCTOU-free check
+        # at the store (idempotent replay still short-circuits before it).
+        resp = await self._post(path,
+                                {"id": grant["order_id"],
+                                 "expected_status": grant.get("current_status")},
+                                bearer=bearer, correlation_id=correlation_id,
                                 idempotency_key=grant["nonce"])
         if resp.status_code == 200:
             return {"ok": True, "status": "executed", "action": action,

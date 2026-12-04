@@ -26,7 +26,7 @@ class GrantError(Exception):
 
 GRANT_BOUND_FIELDS = (
     "proposal_id", "thread_id", "merchant_id", "user_id",
-    "order_id", "action", "amount", "currency",
+    "order_id", "action", "amount", "currency", "current_status",
 )
 
 
