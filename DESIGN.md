@@ -30,8 +30,10 @@ calls a mock store that owns authorization and tenancy.
 ## One turn (read)
 
 1. `POST /chat {message}` with `Authorization: Bearer T`. The chat API resolves
-   the caller's merchant (`/auth/me`), binds the thread to that merchant, and
-   puts `T` in the **runtime context** (not state).
+   the caller's merchant (`/auth/me`), binds the thread to that merchant, puts
+   `T` in the **runtime context** (not state), and **redacts PII from the user
+   message** (`redact_user_text`) before it enters the model or checkpointed
+   history — order ids/dates/amounts are preserved.
 2. `auth_gate` fails closed if there is no merchant.
 3. `agent` (LLM) emits a tool call. Read tools call the Orders Agent over A2A
    with `T` forwarded unchanged; the agent calls the store, sanitizes the result
@@ -181,14 +183,14 @@ idempotent on replay.
 
 ## Cost & latency (per turn)
 
-- **Measured (fake-LLM, local):** a read turn (2 model steps, 1 A2A call, 2 store
-  calls) averages **~6 ms** in-process; Docker adds container-network overhead
-  (still well under ~50 ms observed in the smoke test). Fake mode has **$0** cost.
-- **Estimated (real Gemini 2.5-flash):** a read turn is ~2 model round-trips
+- **Measured (fake-LLM, Docker over HTTP, n=30, M1/Colima):** a read turn
+  (2 model steps, 1 A2A call, 2 store calls) is **p50 15.9 ms, p95 17.6 ms**
+  (~6 ms in-process). Fake mode has **$0** cost.
+- **Estimated (real Gemini 3.5-flash-lite):** a read turn is ~2 model round-trips
   (route + answer), so latency is dominated by the model — roughly **1–3 s**
-  end-to-end. Cost is a small-prompt order of **~500–1500 tokens/turn**,
-  i.e. well under a US cent per turn at flash pricing. These are estimates; the
-  real path was not load-tested here.
+  end-to-end. Token/cost is instrumented per call (`llm_call` log); cost =
+  tokens × configured per-1M price. These are estimates; the real path was not
+  load-tested (avoiding paid quota).
 
 ## What was cut / limitations
 
