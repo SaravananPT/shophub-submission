@@ -62,8 +62,11 @@ services:
       ORDERS_AGENT_URL: http://orders-agent:8001
       DATABASE_URL: postgresql://shophub:shophub@postgres:5432/shophub
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      # Per-1M-token prices for the cost metric (0 = unconfigured/unknown).
+      PRICE_INPUT_PER_1M: ${PRICE_INPUT_PER_1M:-0}
+      PRICE_OUTPUT_PER_1M: ${PRICE_OUTPUT_PER_1M:-0}
     ports:
       # Bound to localhost only (demo). Production requires a TLS-terminating
       # proxy in front and generated secrets (see README "Production notes").

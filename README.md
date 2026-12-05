@@ -120,7 +120,7 @@ Fake is the default. To use the real model:
 
 ```bash
 export LLM_PROVIDER=gemini
-export GEMINI_MODEL=gemini-2.5-flash
+export GEMINI_MODEL=gemini-3.5-flash-lite   # gemini-2.5-flash is retired for new keys
 export GOOGLE_API_KEY=...          # your key; never commit it
 ```
 

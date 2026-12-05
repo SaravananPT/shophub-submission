@@ -134,7 +134,7 @@ older small talk — with the summary never treated as the source of truth.
 
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (99 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (114 tests) and `uv run python -m eval.harness` (6/6).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.
