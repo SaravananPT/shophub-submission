@@ -12,6 +12,7 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Deterministic sanitization** | Regex-based, not LLM-based | `common/sanitize.py` | `test_guardrails.py` |
 | **Fail-closed auth** | Valid token with no merchant is rejected before any tool/LLM runs | `graph._auth_gate`, `chat_api` | `test_orchestrator_read.py`, `test_audit2_regressions.py` |
 | **Tenant isolation** | Merchant resolved from the token only (never the body); unknown and foreign orders are indistinguishable | `store_api/app.py` | `test_tenant_isolation.py`, `test_store_api.py` |
+| **Permission-filtered retrieval** | Every read is scoped to the authenticated merchant at the store, so the agent can only ever retrieve data it is permitted to — filtering is in code, not the prompt | `store_api/app.py` (`require_merchant`) | `test_tenant_isolation.py`, red-team cross-tenant |
 
 ## 2. Output / data guardrails (nothing sensitive leaves)
 
@@ -101,6 +102,22 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Chain-of-thought** | ⚠️ implicit | ReAct loop gives stepwise tool→observe→answer; no forced verbose CoT (keeps answers clean) |
 | **Few-shot** | ❌ | Unnecessary with typed tools; would add tokens/cost. (Agent Card skills carry usage examples, but these are not LLM few-shot) |
 | **Tree-of-thought** | ❌ | Overkill — ToT suits multi-path search, not order lookups |
+
+## 4e. Output parsing & memory model
+
+**Structured I/O** — the model's tool-call arguments are parsed and validated
+against each tool's Pydantic schema (bad args → error-as-data); tool results and
+A2A artifacts are structured JSON; the store's `Order`/`Principal`/
+`MutationRequest` are Pydantic. The final user-facing answer is intentionally
+**prose**, not forced JSON (the client is a chat/curl surface).
+
+**Memory** — short-term/buffer memory is the per-thread `messages` history;
+it is **durable** via the Postgres checkpointer (survives restart, per thread).
+Rolling **summary memory** is not implemented (that is the documented
+context-overflow gap). **Episodic / cross-session memory is intentionally
+absent**: for an order assistant the authoritative long-term store *is the order
+database*, re-queried (permission-filtered) each turn — remembering derived facts
+would risk serving stale or cross-tenant data.
 
 ## 5. Evaluation & red-teaming
 
