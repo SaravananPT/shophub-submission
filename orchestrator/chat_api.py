@@ -26,6 +26,7 @@ from sse_starlette.sse import EventSourceResponse
 from common.a2a import A2AClient
 from common.correlation import configure_logging, log_event
 from common.llm_factory import get_chat_model
+from common.sanitize import redact_user_text
 from common.settings import load_settings
 from orchestrator.approvals import (
     ApprovalError,
@@ -151,7 +152,9 @@ def create_app() -> FastAPI:
         context = RuntimeContext(bearer_token=bearer, thread_id=conv_id,
                                  correlation_id=correlation_id)
         config = {"configurable": {"thread_id": conv_id}, "recursion_limit": 25}
-        payload = {"messages": [HumanMessage(content=req.message)]}
+        # Redact PII from the USER message before it reaches the model or the
+        # checkpointed history (defence-in-depth; order ids/dates/amounts kept).
+        payload = {"messages": [HumanMessage(content=redact_user_text(req.message))]}
 
         log_event("orchestrator", "chat_received", correlation_id,
                   conversation_id=conv_id, merchant=caller_merchant)

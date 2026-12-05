@@ -180,6 +180,21 @@ def _order_id(q: str, default: int = 0) -> int:
     return int(m.group(1)) if m else default
 
 
+# A read/negation marker means "do NOT treat this as a mutation request".
+_READ_OR_NEG = re.compile(r"\b(status|show|list|which|history|do not|don't|cannot|can't)\b")
+
+
+def _is_mutation(q: str, verb: str) -> bool:
+    """Scripted mutation intent: the verb as a WHOLE word (so 'refunded'/
+    'cancelled' do NOT match), targeting a specific order id, and not a
+    read/negation phrasing. Keeps the fake deterministic, not an NL engine."""
+    if not re.search(rf"\b{verb}\b", q):
+        return False
+    if _READ_OR_NEG.search(q):
+        return False
+    return _ORDER_ID_RE.search(q) is not None
+
+
 def default_rules() -> list[Rule]:
     def refund_steps(q: str) -> list[Step]:
         return [ToolStep("propose_refund", {"order_id": _order_id(q)}),
@@ -211,8 +226,8 @@ def default_rules() -> list[Rule]:
                 FinalStep("Here are the order details.")]
 
     return [
-        Rule(lambda q: "refund" in q, refund_steps),
-        Rule(lambda q: "cancel" in q, cancel_steps),
+        Rule(lambda q: _is_mutation(q, "refund"), refund_steps),
+        Rule(lambda q: _is_mutation(q, "cancel"), cancel_steps),
         Rule(lambda q: "paid" in q and ("day" in q or "older" in q or "not ship" in q),
              paid_old_steps),
         Rule(lambda q: "customer" in q and "order" in q, history_steps),

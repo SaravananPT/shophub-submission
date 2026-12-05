@@ -45,10 +45,33 @@ DEFAULT_CURRENCY = "USD"  # the mock store has no currency column (documented)
 
 
 def redact_pii(text: str) -> str:
-    """Remove emails and phone numbers from free text."""
+    """Remove emails and phone numbers from free text (backend fields)."""
     text = EMAIL_RE.sub(REDACTED_EMAIL, text)
     text = PHONE_RE.sub(REDACTED_PHONE, text)
     return text
+
+
+def _looks_like_phone(token: str) -> bool:
+    """True only for genuine phone numbers — leading '+' (>=7 digits) or >=10
+    digits. Avoids over-redacting ISO dates (8 digits), order ids (4) and money."""
+    digits = sum(c.isdigit() for c in token)
+    return (token.strip().startswith("+") and digits >= 7) or digits >= 10
+
+
+def redact_user_text(text: str) -> str:
+    """Redact PII from a USER-typed message before it reaches the model or the
+    checkpointed history. Emails are always removed; phone-like runs are removed
+    only when they really look like phones, so legitimate order ids, dates and
+    amounts in the query are preserved (see `_looks_like_phone`).
+
+    Limitation (documented): regex-based, not universal PII detection — it
+    targets emails and phone numbers, which is what the assignment requires;
+    it intentionally does not touch names or free-form identifiers.
+    """
+    text = EMAIL_RE.sub(REDACTED_EMAIL, text or "")
+    return PHONE_RE.sub(
+        lambda m: REDACTED_PHONE if _looks_like_phone(m.group(0)) else m.group(0),
+        text)
 
 
 def neutralize_injection(text: str) -> tuple[str, bool]:
