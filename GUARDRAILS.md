@@ -22,6 +22,9 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **No secrets in logs** | Structured logs carry service/event/correlationId only; bearer, signing key, grant, email, phone are never logged | `common/correlation.py` | `test_correlation.py`, manual log audit |
 | **Credentials request-scoped** | Bearer lives in LangGraph runtime context, never in state/checkpoint/artifacts | `orchestrator/runtime.py` | `test_tenant_isolation.py` |
 
+| **Permission check before any tool action** | `auth_gate` resolves merchant (fail-closed) before any tool runs; the store re-checks token→merchant on every call; mutations add HITL + signed grant | `graph._auth_gate`, `store_api/app.py`, `orders_agent/skills.py` | `test_orchestrator_read.py`, `test_hitl.py` |
+| **Anti-hallucination grounding (prompt)** | System prompt instructs: rely ONLY on tool/user data, never invent order details, say "couldn't find/retrieve it" on empty/error, and acknowledge uncertainty instead of fabricating. Defence-in-depth — the deterministic not-found/legacy handling is the hard backstop | `orchestrator/graph.py` (`SYSTEM_PROMPT`) | eval E2 (not-found truthful), live-Gemini check |
+
 > Honest note: PII protection is **prevention at the source** (allow-list), not an
 > output-text scanner. Strong for known fields; a production system would add an
 > output-side PII/NER scan as defense-in-depth. `customer_name` is run through

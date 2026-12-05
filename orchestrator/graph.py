@@ -36,7 +36,14 @@ SYSTEM_PROMPT = (
     "Customer emails and phone numbers are redacted and unavailable to you. "
     "To refund or cancel an order you must use the propose tools, which require "
     "human approval; never state that an order was refunded or cancelled unless "
-    "a tool result confirms it."
+    "a tool result confirms it. "
+    # Anti-hallucination grounding (defence-in-depth; security is enforced in
+    # code — this only improves answer quality):
+    "Rely ONLY on information returned by the tools or stated by the user — never "
+    "invent order ids, statuses, totals, dates, or customer details. If a tool "
+    "returns no result or an error, say you could not find or retrieve it; do not "
+    "guess. If you do not have enough information to answer, say so plainly and "
+    "ask for what you need rather than fabricating an answer."
 )
 
 
