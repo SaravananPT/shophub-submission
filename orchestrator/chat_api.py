@@ -61,6 +61,25 @@ def _sse(event: str, data: dict) -> dict:
     return {"event": event, "data": json.dumps(data)}
 
 
+def _tally(ev: dict, stats: dict) -> None:
+    """Update per-turn observability counters from a streamed SSE event."""
+    try:
+        data = json.loads(ev["data"])
+    except (json.JSONDecodeError, TypeError, KeyError):
+        return
+    kind = ev.get("event")
+    if kind == "tool_started":
+        stats["tool_calls"] += 1
+    elif kind == "tool_finished":
+        result = data.get("result")
+        if isinstance(result, dict) and result.get("ok") is False:
+            stats["tool_errors"] += 1
+    elif kind == "error":
+        stats["error"] = True
+        if data.get("kind") == "timeout":
+            stats["timed_out"] = True
+
+
 def create_app() -> FastAPI:
     configure_logging()  # emit structured JSON logs in normal runtime
     settings = load_settings()
@@ -131,6 +150,10 @@ def create_app() -> FastAPI:
         async def gen():
             yield _sse("conversation", {"conversation_id": conv_id,
                                         "correlation_id": correlation_id})
+            # Observability tallies for the per-turn summary (alertable metrics
+            # for post-failure RCA: iteration count, tool-error rate, timeout).
+            stats = {"tool_calls": 0, "tool_errors": 0, "timed_out": False,
+                     "error": False}
             # Same per-thread lock as approve/reject: one consistent policy.
             try:
                 async with thread_lock(conv_id):
@@ -138,6 +161,7 @@ def create_app() -> FastAPI:
                     # new-thread race (two merchants claiming the same id).
                     owner2 = await get_thread_merchant(graph, conv_id)
                     if not thread_access_allowed(owner2, caller_merchant):
+                        stats["error"] = True
                         yield _sse("error", {"message": "conversation belongs to another merchant"})
                     elif await pending_proposal(graph, conv_id) is not None:
                         # A proposal is awaiting approval; refuse ordinary chat
@@ -150,9 +174,15 @@ def create_app() -> FastAPI:
                     else:
                         async for ev in _stream_turn(graph, payload, config, context,
                                                      timeout=settings.graph_turn_timeout):
+                            _tally(ev, stats)
                             yield ev
             except Exception as e:  # pragma: no cover - defensive
+                stats["error"] = True
                 yield _sse("error", {"message": str(e)})
+            # One structured summary per turn -> any monitor can alert on
+            # tool_calls (iteration count) and tool_errors (error rate).
+            log_event("orchestrator", "turn_summary", correlation_id,
+                      conversation_id=conv_id, **stats)
             yield _sse("done", {"conversation_id": conv_id})
 
         return EventSourceResponse(gen())

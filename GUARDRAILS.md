@@ -65,9 +65,19 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Goal drift** | ⚠️ Bounded by design | Order-only system prompt + tiny tool surface + HITL — the agent can't wander into any dangerous or out-of-scope action; no dedicated goal-tracker (shallow loop, not needed) |
 | **Context overflow** | ❌ Not handled (documented) | No history trimming/summarization. Low risk here (short conversations; Gemini flash has a large window). The safe fix — `trim_messages` preserving tool-call/result pairs, or rolling summarization — is a real feature deliberately left out of a 48h scope rather than bolted on in a way that could break tool-call pairing |
 
+## 4b. Monitoring & recovery
+
+| Capability | Status | How |
+|---|---|---|
+| **End-to-end step tracing** | ✅ (logs) | One **correlation id** stamped across orchestrator → A2A agent → store on every hop (`common/correlation.py`); replay any request for RCA |
+| **Per-turn alertable metrics** | ✅ | A structured `turn_summary` log per turn with `tool_calls` (iteration count), `tool_errors` (error rate), `timed_out`, `error` — any monitor (Langfuse/LangSmith/Grafana/CloudWatch) can alert on these (`chat_api._tally`; `test_sse.py::test_turn_summary_metric_logged`) |
+| **Post-failure RCA logging** | ✅ | Structured JSON logs (no secrets) + per-turn summary + correlation id give the trail to reconstruct a failure |
+| **Langfuse / LangSmith UI tracing** | ⚠️ Config-level | Not wired as a dependency (avoids an external service in a take-home). LangSmith is enable-by-env (`LANGSMITH_TRACING=1`); Langfuse is a drop-in callback handler — the signals above already exist to feed them |
+| **Metrics dashboards / alert thresholds** | ❌ | The raw signals are emitted; wiring Prometheus/Grafana + alert rules is an ops layer, out of scope |
+
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (98 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (99 tests) and `uv run python -m eval.harness` (6/6).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.

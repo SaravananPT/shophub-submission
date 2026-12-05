@@ -69,6 +69,32 @@ async def test_sse_tool_started_and_finished(full_stack, tokens):
     assert any(e == "message" for e, _ in events)
 
 
+async def test_turn_summary_metric_logged(full_stack, tokens, caplog):
+    """Each turn emits a structured 'turn_summary' with iteration + tool-error
+    counts — the alertable metric for monitoring / post-failure RCA."""
+    import json as _json
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="shophub"):
+        await _collect(full_stack["orch"] + "/chat",
+                       {"message": "look up order 1001"}, tokens["a"])
+
+    summaries = []
+    for rec in caplog.records:
+        try:
+            p = _json.loads(rec.getMessage())
+        except (ValueError, TypeError):
+            continue
+        if p.get("event") == "turn_summary":
+            summaries.append(p)
+
+    assert summaries, "no turn_summary metric was logged"
+    s = summaries[-1]
+    assert s["tool_calls"] >= 1          # iteration count surfaced
+    assert s["tool_errors"] == 0         # happy path: no tool errors
+    assert s["timed_out"] is False
+
+
 async def test_sse_approval_flow(full_stack, tokens):
     events = await _collect(full_stack["orch"] + "/chat",
                             {"message": "refund order 1004"}, tokens["a"])
