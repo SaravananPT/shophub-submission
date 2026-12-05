@@ -106,7 +106,20 @@ async def test_turn_summary_metric_logged(full_stack, tokens, caplog):
         if p.get("event") == "llm_call":
             llm_calls.append(p)
     assert llm_calls, "no llm_call token metric was logged"
-    assert {"input_tokens", "output_tokens", "total_tokens"} <= set(llm_calls[0])
+    assert {"input_tokens", "output_tokens", "total_tokens", "cost_usd"} <= set(llm_calls[0])
+
+    # Per-tool latency metric (profiling / SLO signal).
+    latencies = []
+    for rec in caplog.records:
+        try:
+            p = _json.loads(rec.getMessage())
+        except (ValueError, TypeError):
+            continue
+        if p.get("event") == "tool_latency":
+            latencies.append(p)
+    assert latencies, "no tool_latency metric was logged"
+    assert latencies[0]["skill"] == "lookup_order"
+    assert latencies[0]["duration_ms"] >= 0
 
 
 async def test_sse_approval_flow(full_stack, tokens):

@@ -21,6 +21,9 @@ class Settings:
     gemini_model: str
     grant_ttl_seconds: int
     graph_turn_timeout: float  # overall wall-clock budget per chat turn (s)
+    # USD per 1M tokens — config, not a live fetch (no vendor price API).
+    price_input_per_1m: float
+    price_output_per_1m: float
 
 
 def load_settings() -> Settings:
@@ -36,4 +39,6 @@ def load_settings() -> Settings:
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         grant_ttl_seconds=int(os.getenv("GRANT_TTL_SECONDS", "300")),
         graph_turn_timeout=float(os.getenv("GRAPH_TURN_TIMEOUT", "60")),
+        price_input_per_1m=float(os.getenv("PRICE_INPUT_PER_1M", "0")),
+        price_output_per_1m=float(os.getenv("PRICE_OUTPUT_PER_1M", "0")),
     )

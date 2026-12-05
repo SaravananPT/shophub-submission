@@ -119,6 +119,8 @@ def target_status_for(action: str) -> str:
 
 
 def build_graph(llm: BaseChatModel, checkpointer):
+    from common.settings import load_settings
+    _settings = load_settings()
     llm_with_tools = llm.bind_tools(ALL_TOOLS)
     model_name = getattr(llm, "model", None) or getattr(llm, "_llm_type", "unknown")
 
@@ -132,10 +134,16 @@ def build_graph(llm: BaseChatModel, checkpointer):
             cid = get_runtime(RuntimeContext).context.correlation_id
         except Exception:
             cid = None
+        # Concrete cost from configured per-1M-token prices (0 unless set, and
+        # null under the fake LLM which reports no usage).
+        cost_usd = None
+        in_tok, out_tok = usage.get("input_tokens"), usage.get("output_tokens")
+        if in_tok is not None and out_tok is not None:
+            cost_usd = round(in_tok / 1e6 * _settings.price_input_per_1m
+                             + out_tok / 1e6 * _settings.price_output_per_1m, 6)
         log_event("orchestrator", "llm_call", cid, model=model_name,
-                  input_tokens=usage.get("input_tokens"),
-                  output_tokens=usage.get("output_tokens"),
-                  total_tokens=usage.get("total_tokens"))
+                  input_tokens=in_tok, output_tokens=out_tok,
+                  total_tokens=usage.get("total_tokens"), cost_usd=cost_usd)
         return {"messages": [response]}
 
     def route_after_agent(state: ChatState) -> str:

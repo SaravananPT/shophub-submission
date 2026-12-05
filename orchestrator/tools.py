@@ -7,6 +7,7 @@ bodies never execute a mutation.
 from __future__ import annotations
 
 import json
+import time
 
 from langchain_core.tools import tool
 from langgraph.runtime import get_runtime
@@ -24,6 +25,7 @@ async def _call_skill(skill: str, args: dict) -> str:
     svc = get_services()
     rt = get_runtime(RuntimeContext).context
     log_event("orchestrator", "a2a_call", rt.correlation_id, skill=skill)
+    started = time.perf_counter()
     try:
         data = await svc.a2a_client.call_skill(
             skill, args, bearer=rt.bearer_token,
@@ -32,6 +34,10 @@ async def _call_skill(skill: str, args: dict) -> str:
     except A2AError as e:
         # Surface transport failures to the model as data, not as a crash.
         data = {"ok": False, "error": "agent_unavailable", "detail": str(e)}
+    # Per-tool latency metric (for profiling + SLO signals; not in model context).
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    log_event("orchestrator", "tool_latency", rt.correlation_id, skill=skill,
+              duration_ms=elapsed_ms, ok=bool(data.get("ok", True)))
     return json.dumps(data)
 
 
