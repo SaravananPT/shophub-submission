@@ -6,7 +6,7 @@ is automated vs. manual, and fake-LLM vs. real-Gemini.
 ## 1. Automated test suite (offline, no API key)
 
 ```bash
-uv run pytest          # 92 passed
+uv run pytest          # 95 passed
 ```
 
 | File | Covers |
@@ -19,7 +19,8 @@ uv run pytest          # 92 passed
 | `tests/test_hitl.py` | Proposal/approve/reject, unauthorized/idempotent/concurrent approval, tampered/expired/mismatched grants, revalidation |
 | `tests/test_persistence.py` | Conversation + pending approval survive an orchestrator restart |
 | `tests/test_sse.py` | SSE tool_started/finished ordering, approval flow, cross-merchant conversation 403 |
-| `tests/test_resilience.py` | A2A transport failure surfaced as data; eval harness runs green |
+| `tests/test_resilience.py` | A2A transport failure surfaced as data; eval harness runs green; **per-turn timeout** emits error & ends; **recursion_limit** surfaces as clean error |
+| `tests/test_hitl.py` (guard) | **Every mutation tool stays gated by HITL** — fails if a new irreversible/financial action skips approval |
 | `tests/test_correlation.py` | S3 one id across all 3 services; **runtime logging config** (not caplog-forced); bearer absent from logs |
 | `tests/test_audit_regressions.py` | First-audit fixes (authorize-first, merchant-scoped idempotency, truthful outcome, protocol errors, trust-check, etc.) |
 | `tests/test_audit2_regressions.py` | Second-audit fixes (task store ownership not bearer, tasks/get revalidation, chat-blocked-while-pending, target_status) |

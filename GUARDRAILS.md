@@ -36,6 +36,10 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Revalidate at execute** | Order state + amount re-checked atomically at the store before mutating | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` |
 | **Idempotency / replay** | nonce = store `Idempotency-Key`; at-most-once resume per thread | `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_audit_regressions.py` |
 | **No bypass** | `execute_mutation` is the only mutation path and requires a valid grant | `orders_agent/server.py` | red-team + `test_hitl.py` |
+| **Gating can't erode** | Static guard: every mutation tool must be in the HITL set, never in the read set; any mutating-looking tool name must be gated | `orchestrator/tools.py` | `test_hitl.py::test_all_mutation_tools_are_gated_by_hitl` |
+
+> HITL triggers on **action type** (all refund/cancel), not model confidence —
+> so 100% of irreversible/financial actions need a human, not just "unsure" ones.
 
 ## 4. Agent reliability (loops, timeouts, recovery, fallback)
 
@@ -52,7 +56,7 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (94 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (95 tests) and `uv run python -m eval.harness` (6/6).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.
