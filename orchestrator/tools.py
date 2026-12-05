@@ -32,8 +32,12 @@ async def _call_skill(skill: str, args: dict) -> str:
             context_id=rt.thread_id, correlation_id=rt.correlation_id,
         )
     except A2AError as e:
-        # Surface transport failures to the model as data, not as a crash.
-        data = {"ok": False, "error": "agent_unavailable", "detail": str(e)}
+        # Surface transport failures to the model as an actionable code, WITHOUT
+        # the raw exception text (which could carry internal URLs/host details).
+        # Full detail goes to the structured log, not the model-facing payload.
+        log_event("orchestrator", "a2a_error", rt.correlation_id, skill=skill,
+                  detail=str(e))
+        data = {"ok": False, "error": "agent_unavailable"}
     # Per-tool latency metric (for profiling + SLO signals; not in model context).
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
     log_event("orchestrator", "tool_latency", rt.correlation_id, skill=skill,

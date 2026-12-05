@@ -74,6 +74,20 @@ def test_customer_name_query_preserved():
     assert "Maria" in redact_user_text("what did customer Maria order last?")
 
 
+def test_fake_mutation_fallback_text_not_misleading():
+    # The refund/cancel FinalStep fallback must not falsely claim the action was
+    # completed/processed when no executed tool result is present. Use each
+    # rule's own matcher (as the model does) so we only invoke matching steps.
+    from common.fake_llm import default_rules
+    texts = []
+    for q in ("refund order 1004", "cancel order 1005"):
+        rule = next(r for r in default_rules() if r.match(q.lower()))
+        texts += [getattr(s, "text", "").lower() for s in rule.steps(q)]
+    joined = " ".join(texts)
+    assert "has been processed" not in joined
+    assert "has been completed" not in joined
+
+
 def test_chat_api_applies_user_redaction():
     # The chat handler must build the HumanMessage from redacted text.
     import inspect

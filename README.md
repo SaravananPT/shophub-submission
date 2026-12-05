@@ -11,8 +11,8 @@ SSE streaming, and durable Postgres persistence.
   Docker stack run with **no API key**.
 - Architecture, trade-offs, and limitations: [`DESIGN.md`](DESIGN.md).
 - Guardrails & reliability mechanisms: [`GUARDRAILS.md`](GUARDRAILS.md).
-  Full test/verification record (incl. live-Gemini red team): [`TESTING.md`](TESTING.md).
-- Advanced-concept coverage (honest ✅/partial/not matrix): [`CAPABILITIES.md`](CAPABILITIES.md).
+- Full test/verification record: [`TESTING.md`](TESTING.md).
+- Engineering capabilities & implementation boundaries: [`CAPABILITIES.md`](CAPABILITIES.md).
 - Live demo script: [`DEMO.md`](DEMO.md).
 
 ## Architecture
@@ -42,7 +42,7 @@ cp .env.example .env     # optional; demo tokens work out of the box
 ## Run the tests (no API key)
 
 ```bash
-uv run pytest            # 70+ tests, fully offline
+uv run pytest            # 114 tests, fully offline
 ```
 
 ## Run the evaluation harness (fake-LLM, per-case PASS/FAIL)

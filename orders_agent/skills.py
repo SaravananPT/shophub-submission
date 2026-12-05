@@ -128,10 +128,18 @@ class OrdersAgent:
                 "orders": [sanitize_order(o) for o in matched]}
 
     async def execute_mutation(self, args: dict, *, bearer: str, correlation_id=None) -> dict:
-        """Grant-gated refund/cancel. This is the ONLY mutation entry point, so a
-        caller cannot mutate by bypassing the approval flow: a valid, bound,
-        unexpired HMAC grant is required. At execution time we re-resolve the
-        caller's merchant, re-read the order, and revalidate state and amount.
+        """Grant-gated refund/cancel. This is the only mutation entry point
+        exposed by the Orders Agent's A2A workflow: a valid, bound, unexpired
+        HMAC grant is required, so a caller cannot mutate via the agent by
+        bypassing approval. At execution time we re-resolve the caller's
+        merchant, re-read the order, and revalidate state and amount.
+
+        PRODUCTION BOUNDARY: the Store API itself still exposes POST
+        /orders/refund and /orders/cancel. Those are protected only by tenant
+        auth, not by the grant — so the Store API must remain inside the trusted
+        network (not publicly reachable). In this demo compose, only the
+        orchestrator port is published; the store is internal. A production
+        deployment must enforce that boundary (private subnet / network policy).
         """
         token = args.get("grant")
         if not token:

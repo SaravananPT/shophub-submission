@@ -5,8 +5,8 @@ and proposes refunds/cancellations behind human approval, talking to an
 independent order agent over a genuine A2A (JSON-RPC) boundary, which calls a
 mock store that owns authorization and tenancy.
 
-*(One-to-three-page overview per R11. Depth lives in supporting docs:
-`GUARDRAILS.md`, `CAPABILITIES.md`.)*
+*(One-to-three-page overview per R11. Depth lives in `GUARDRAILS.md`,
+`CAPABILITIES.md` and `TESTING.md`.)*
 
 ## Architecture
 
@@ -81,11 +81,13 @@ only `propose_*` tools and cannot mint a grant or execute. Approval is authorize
 at the **merchant** boundary and mints an **HMAC-signed grant** binding
 proposal/thread/merchant/user/order/action/amount/currency/current_status/
 target_status + nonce + expiry. The Orders Agent is the only mutation path: it
-verifies signature + expiry, re-binds the caller, **revalidates order state and
-amount atomically at execution**, and calls the store with `Idempotency-Key =
-nonce`. Single-use = at-most-once resume (per-thread lock) + store idempotency —
+verifies signature + expiry, re-binds the caller, and re-reads the order to
+**check the amount** before issuing the mutation; the **Store API then checks the
+expected status and applies the transition atomically under its lock** (keyed by
+`Idempotency-Key = nonce`). (So the amount check is a pre-check in the agent; the
+status check + apply are the atomic step in the store.) Single-use = at-most-once resume (per-thread lock) + store idempotency —
 **not** distributed exactly-once. Lost-response on the public `/approve` returns
-an **`uncertain`** outcome (documented gap).
+an **`uncertain`** outcome (documented gap). Grant fields + lifecycle: `GUARDRAILS.md`.
 
 Persistence is a LangGraph **Postgres checkpointer** (async SQLite offline). A
 pending interrupt is part of the checkpoint, so after an orchestrator restart the

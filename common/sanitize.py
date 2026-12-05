@@ -91,12 +91,15 @@ def sanitize_note(note: str) -> tuple[str, bool]:
 
 
 def sanitize_order(raw: dict) -> dict:
-    """Project a raw store order to an allowlisted, PII-free view.
+    """Project a raw store order to an allow-listed model-facing view.
 
-    The raw customer note is NOT included — it is unnecessary for the supported
-    queries and is the primary injection vector. We still run the deterministic
-    detector and expose only a boolean `note_injection_detected` flag, so the
-    note's free text never reaches a model at all.
+    Protected fields removed: `customer_email` and `customer_phone` (never in the
+    projection) and the raw `customer_note` (dropped entirely — it's the primary
+    injection vector; only a boolean `note_injection_detected` flag is kept).
+    `customer_name` IS retained (needed for legitimate "what did customer X
+    order" queries) and is run through regex `redact_pii` defensively — so this
+    view is not "PII-free" in the absolute sense, it is scoped to removing emails
+    and phone numbers (regex-based, not universal detection).
     """
     _clean_note, injected = sanitize_note(raw.get("customer_note", ""))
     out = {k: raw.get(k) for k in ORDER_ALLOWLIST}

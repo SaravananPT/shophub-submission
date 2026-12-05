@@ -131,20 +131,19 @@ uv run python -m eval.harness       # 6/6 cases passed | task success rate: 100%
 ```
 
 ## 15. Trade-offs & limitations
-- Hand-rolled **spec-aligned-subset** A2A (not full compliance); validated core
-  against the official SDK types.
+- Hand-rolled **spec-aligned-subset** A2A (not full compliance); core structures
+  validated against the official SDK types (`tests/test_a2a_sdk_interop.py`).
 - **At-most-once** approval (per orchestrator process) + store idempotency — **not**
-  distributed exactly-once; `/approve` lost-response returns `uncertain`.
+  distributed exactly-once; `/approve` lost-response returns an `uncertain` outcome.
 - In-memory store resets on its own restart; context-overflow (history trimming)
-  deferred. See `GUARDRAILS.md` / `CAPABILITIES.md`.
+  deferred. Full matrix in `GUARDRAILS.md` / `CAPABILITIES.md`.
 
 ## Teardown
 ```bash
 docker compose down            # keep volume
 ```
 
-## Files to know + live-modify asks (for the reviewer)
+## Key source files
 - `orchestrator/graph.py` (graph, routing, interrupt/execute), `common/a2a.py`
   (A2A), `common/security.py` + `orchestrator/approvals.py` (grants/HITL),
   `common/sanitize.py` (guardrails), `common/fake_llm.py` (scripted fake).
-- Live asks: add a read skill end-to-end; add a sanitizer regex + keep tests green;

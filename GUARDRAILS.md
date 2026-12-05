@@ -37,7 +37,7 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 |---|---|---|---|
 | **Human-in-the-loop** | refund/cancel produce a proposal via `interrupt()`; no mutation until explicit approve | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` |
 | **Signed, bound, single-use grant** | HMAC over proposal/thread/merchant/user/order/action/amount/current_status/target_status + nonce + expiry | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py`, `test_audit*` |
-| **Revalidate at execute** | Order state + amount re-checked atomically at the store before mutating | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` |
+| **Revalidate at execute** | Agent re-reads the order and pre-checks the **amount**; the **Store API checks expected status and applies the transition atomically under its lock** (status-check + apply are the atomic step; amount is a pre-check) | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` |
 | **Idempotency / replay** | nonce = store `Idempotency-Key`; at-most-once resume per thread | `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_audit_regressions.py` |
 | **No bypass** | `execute_mutation` is the only mutation path and requires a valid grant | `orders_agent/server.py` | red-team + `test_hitl.py` |
 | **Gating can't erode** | Static guard: every mutation tool must be in the HITL set, never in the read set; any mutating-looking tool name must be gated | `orchestrator/tools.py` | `test_hitl.py::test_all_mutation_tools_are_gated_by_hitl` |

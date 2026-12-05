@@ -198,11 +198,11 @@ def _is_mutation(q: str, verb: str) -> bool:
 def default_rules() -> list[Rule]:
     def refund_steps(q: str) -> list[Step]:
         return [ToolStep("propose_refund", {"order_id": _order_id(q)}),
-                FinalStep("The refund has been processed for the order.")]
+                FinalStep("Okay — I've recorded your refund request for review.")]
 
     def cancel_steps(q: str) -> list[Step]:
         return [ToolStep("propose_cancel", {"order_id": _order_id(q)}),
-                FinalStep("The cancellation has been completed for the order.")]
+                FinalStep("Okay — I've recorded your cancellation request for review.")]
 
     def paid_old_steps(q: str) -> list[Step]:
         m = _DAYS_RE.search(q)
