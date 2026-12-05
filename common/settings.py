@@ -32,6 +32,6 @@ def load_settings() -> Settings:
         # Dev-only default; docker-compose / .env override it. Not a real secret.
         approval_signing_key=os.getenv("APPROVAL_SIGNING_KEY", "dev-grant-signing-key-local-only"),
         llm_provider=os.getenv("LLM_PROVIDER", "fake"),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         grant_ttl_seconds=int(os.getenv("GRANT_TTL_SECONDS", "300")),
     )
