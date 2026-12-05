@@ -20,6 +20,7 @@ class Settings:
     llm_provider: str          # "fake" | "gemini"
     gemini_model: str
     grant_ttl_seconds: int
+    graph_turn_timeout: float  # overall wall-clock budget per chat turn (s)
 
 
 def load_settings() -> Settings:
@@ -34,4 +35,5 @@ def load_settings() -> Settings:
         llm_provider=os.getenv("LLM_PROVIDER", "fake"),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         grant_ttl_seconds=int(os.getenv("GRANT_TTL_SECONDS", "300")),
+        graph_turn_timeout=float(os.getenv("GRAPH_TURN_TIMEOUT", "60")),
     )

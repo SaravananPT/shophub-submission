@@ -12,6 +12,7 @@ never persisted or logged.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -147,7 +148,8 @@ def create_app() -> FastAPI:
                                        "reject it before sending another message",
                             "pending_proposal_id": prop["proposal_id"]})
                     else:
-                        async for ev in _stream_turn(graph, payload, config, context):
+                        async for ev in _stream_turn(graph, payload, config, context,
+                                                     timeout=settings.graph_turn_timeout):
                             yield ev
             except Exception as e:  # pragma: no cover - defensive
                 yield _sse("error", {"message": str(e)})
@@ -193,10 +195,32 @@ def create_app() -> FastAPI:
     return app
 
 
-async def _stream_turn(graph, payload, config, context):
-    """Translate LangGraph node updates into SSE events as they happen."""
-    async for chunk in graph.astream(payload, config=config, context=context,
-                                     stream_mode="updates"):
+async def _stream_turn(graph, payload, config, context, timeout: float = 60.0):
+    """Translate LangGraph node updates into SSE events as they happen.
+
+    Reliability guards:
+      * LangGraph `recursion_limit` (set in `config`) bounds the agent<->tools
+        loop; a runaway loop raises and is surfaced by the caller as an `error`.
+      * `timeout` is an overall wall-clock budget for the turn, applied per
+        step via asyncio.wait_for, so a hung node (e.g. a stuck model call)
+        can't block forever — it emits a `timeout` error and ends the turn.
+    """
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    agen = graph.astream(payload, config=config, context=context,
+                         stream_mode="updates").__aiter__()
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            yield _sse("error", {"message": "turn timed out", "kind": "timeout"})
+            return
+        try:
+            chunk = await asyncio.wait_for(agen.__anext__(), timeout=remaining)
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError:
+            yield _sse("error", {"message": "turn timed out", "kind": "timeout"})
+            return
         if "__interrupt__" in chunk:
             for intr in chunk["__interrupt__"]:
                 val = getattr(intr, "value", None)

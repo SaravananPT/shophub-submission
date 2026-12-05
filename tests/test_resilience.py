@@ -16,6 +16,7 @@ from common.fake_llm import build_default_fake
 from orchestrator import services
 from orchestrator.graph import build_graph
 from orchestrator.runtime import RuntimeContext
+from orders_agent.server import create_app as agent_app
 from store_api.app import create_app as store_app
 from store_api.data import build_state
 from tests.live_servers import LiveServer, free_port
@@ -61,3 +62,55 @@ async def test_graph_handles_agent_down_gracefully(config, tokens):
 async def test_eval_harness_runs_green():
     from eval.harness import main
     assert await main() == 0
+
+
+async def test_turn_timeout_emits_error_and_ends():
+    """A hung node must not block forever: the per-turn wall-clock budget emits
+    a timeout error event and ends the turn."""
+    import asyncio
+
+    from orchestrator.chat_api import _stream_turn
+
+    class _HungGraph:
+        async def astream(self, *a, **k):
+            await asyncio.sleep(5)   # simulate a stuck node
+            yield {}                 # never reached within the budget
+
+    events = []
+    async for ev in _stream_turn(_HungGraph(), {}, {}, None, timeout=0.05):
+        events.append(ev)
+
+    assert len(events) == 1
+    assert events[0]["event"] == "error"
+    assert "timed out" in events[0]["data"]
+
+
+async def test_recursion_limit_surfaces_as_error(config, tokens):
+    """A runaway agent<->tools loop is bounded by recursion_limit and surfaces
+    as a clean error, not an unhandled crash."""
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from common.fake_llm import Rule, ScriptedFakeChatModel, ToolStep
+    from orchestrator.graph import build_graph
+
+    store = LiveServer(store_app(build_state(config))).start()
+    agent = LiveServer(agent_app(store_url=store.base_url)).start()
+    http = httpx.AsyncClient()
+    services.init_services(http, A2AClient(http, agent.base_url), store.base_url)
+    # A fake that ALWAYS calls a read tool and never finalises -> infinite loop.
+    looping = ScriptedFakeChatModel(rules=[
+        Rule(lambda q: True, lambda q: [ToolStep("lookup_order", {"order_id": 1001})] * 100)])
+    graph = build_graph(looping, InMemorySaver())
+    try:
+        with pytest.raises(Exception) as ei:   # GraphRecursionError
+            await graph.ainvoke(
+                {"messages": [HumanMessage(content="loop")]},
+                config={"configurable": {"thread_id": "loop"}, "recursion_limit": 8},
+                context=RuntimeContext(bearer_token=tokens["a"], thread_id="loop",
+                                       correlation_id="c"))
+        assert "recursion" in str(ei.value).lower()
+    finally:
+        await http.aclose()
+        agent.stop()
+        store.stop()

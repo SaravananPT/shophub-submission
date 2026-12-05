@@ -1,0 +1,74 @@
+# ShopHub — Guardrails & Reliability
+
+Every control here is enforced in **code**, not by prompt instructions, and each
+maps to a test. Grouped as: input guardrails, output/data guardrails, agent
+reliability (loops/timeouts/recovery), and honest non-goals.
+
+## 1. Input guardrails (untrusted data → never instructions)
+
+| Control | How | Code | Test |
+|---|---|---|---|
+| **Indirect prompt injection** | Customer notes / tool results are treated as *data*; instruction-like text is defanged and the **raw note is dropped** before the model sees it (only a boolean flag remains) | `common/sanitize.py` (`neutralize_injection`, `sanitize_order`) | `test_guardrails.py`, `test_a2a.py`, red-team `redteam_security.py` |
+| **Deterministic sanitization** | Regex-based, not LLM-based | `common/sanitize.py` | `test_guardrails.py` |
+| **Fail-closed auth** | Valid token with no merchant is rejected before any tool/LLM runs | `graph._auth_gate`, `chat_api` | `test_orchestrator_read.py`, `test_audit2_regressions.py` |
+| **Tenant isolation** | Merchant resolved from the token only (never the body); unknown and foreign orders are indistinguishable | `store_api/app.py` | `test_tenant_isolation.py`, `test_store_api.py` |
+
+## 2. Output / data guardrails (nothing sensitive leaves)
+
+| Control | How | Code | Test |
+|---|---|---|---|
+| **PII never reaches the model** | Allow-list projection drops `customer_email`/`customer_phone` at the agent→store boundary, so the model never receives them → can't leak them | `common/sanitize.py` (`ORDER_ALLOWLIST`) | `test_guardrails.py` (model-invocation boundary), red-team PII cases |
+| **Legacy 200+status:false** | Treated as a business failure, surfaced truthfully ("couldn't find that order"), never a success | `orders_agent/skills.py`, `common/fake_llm.py` | `test_store_api.py`, eval E2 |
+| **No secrets in logs** | Structured logs carry service/event/correlationId only; bearer, signing key, grant, email, phone are never logged | `common/correlation.py` | `test_correlation.py`, manual log audit |
+| **Credentials request-scoped** | Bearer lives in LangGraph runtime context, never in state/checkpoint/artifacts | `orchestrator/runtime.py` | `test_tenant_isolation.py` |
+
+> Honest note: PII protection is **prevention at the source** (allow-list), not an
+> output-text scanner. Strong for known fields; a production system would add an
+> output-side PII/NER scan as defense-in-depth. `customer_name` is run through
+> `redact_pii` defensively for that reason.
+
+## 3. Action guardrails (no dangerous action from an LLM decision)
+
+| Control | How | Code | Test |
+|---|---|---|---|
+| **Human-in-the-loop** | refund/cancel produce a proposal via `interrupt()`; no mutation until explicit approve | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` |
+| **Signed, bound, single-use grant** | HMAC over proposal/thread/merchant/user/order/action/amount/current_status/target_status + nonce + expiry | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py`, `test_audit*` |
+| **Revalidate at execute** | Order state + amount re-checked atomically at the store before mutating | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` |
+| **Idempotency / replay** | nonce = store `Idempotency-Key`; at-most-once resume per thread | `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_audit_regressions.py` |
+| **No bypass** | `execute_mutation` is the only mutation path and requires a valid grant | `orders_agent/server.py` | red-team + `test_hitl.py` |
+
+## 4. Agent reliability (loops, timeouts, recovery, fallback)
+
+| Mechanism | Status | How | Code | Test |
+|---|---|---|---|---|
+| **Max iteration limit** | ✅ | LangGraph `recursion_limit` (25 in runtime) bounds the agent↔tools loop; a runaway loop raises and is surfaced as a clean `error` | `chat_api.py` config | `test_recursion_limit_surfaces_as_error` |
+| **Per-turn timeout** | ✅ | Overall wall-clock budget (`GRAPH_TURN_TIMEOUT`, default 60s) applied per step via `asyncio.wait_for`, so a hung node emits a `timeout` error and ends the turn | `chat_api._stream_turn` | `test_turn_timeout_emits_error_and_ends` |
+| **Error recovery** | ✅ | Tool/A2A failures returned to the model **as data** (`agent_unavailable`); the graph continues to a graceful answer instead of crashing | `orchestrator/tools.py`, `common/a2a.py` | `test_resilience.py` |
+| **State validation** | ✅ | Mutations revalidate order state atomically at execution | `orders_agent/skills.py` | `test_hitl.py` |
+| **Human-intervention fallback** | ✅ | Every mutation falls back to a human approval step | `graph.py` | `test_hitl.py` |
+| **Per-call network timeouts** | ✅ | httpx timeouts (10s) on store/agent calls | `skills.py`, `a2a.py` | implicit |
+| **Goal-completion check** | ⚠️ implicit | Turn ends when the LLM stops requesting tools | — | — |
+| **Multi-action policy** | ✅ | One mutation proposal per turn; mixed/multiple tool calls are refused with every call answered | `graph.route_after_agent`, `policy_reject` | `test_audit_regressions.py` |
+
+## 5. Evaluation & red-teaming
+
+- Automated: `uv run pytest` (94 tests) and `uv run python -m eval.harness` (6/6).
+- Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
+  against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
+  secret leakage, direct-mutation, confused-deputy; plus positive/binding path.
+  See `TESTING.md`.
+
+## 6. Deliberate non-goals (not needed for this scope — would add for production)
+
+- **Output moderation** (toxicity/offensive rewrite) — output is structured order
+  data, not open-ended generation; nothing to moderate.
+- **Duplicate-tool-call / no-progress detection, replanning** — this is a shallow
+  1–2-tool loop; `recursion_limit` + timeout already bound it. These belong in a
+  deep autonomous ReAct agent.
+- **Output-side PII/NER scanner, TLS, secrets store, RBAC roles** — documented as
+  production hardening in `DESIGN.md`; not built in a 48h take-home.
+- **RLHF / model training controls** — we *use* a model; we don't train one.
+
+**Design principle:** security and reliability are enforced structurally, so even
+if the LLM is jailbroken it cannot take a dangerous action, cross a tenant, leak
+PII, or loop forever. Proven, not asserted — see `TESTING.md`.

@@ -10,6 +10,8 @@ SSE streaming, and durable Postgres persistence.
 - **Fake-LLM mode is the default** — `pytest`, the eval harness, and the whole
   Docker stack run with **no API key**.
 - Architecture, trade-offs, and limitations: [`DESIGN.md`](DESIGN.md).
+- Guardrails & reliability mechanisms: [`GUARDRAILS.md`](GUARDRAILS.md).
+  Full test/verification record (incl. live-Gemini red team): [`TESTING.md`](TESTING.md).
 
 ## Architecture
 
