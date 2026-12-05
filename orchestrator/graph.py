@@ -23,6 +23,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.runtime import get_runtime
 from langgraph.types import Command, interrupt
 
+from common.correlation import log_event
 from common.security import deterministic_proposal_id
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import get_services
@@ -109,10 +110,22 @@ def target_status_for(action: str) -> str:
 
 def build_graph(llm: BaseChatModel, checkpointer):
     llm_with_tools = llm.bind_tools(ALL_TOOLS)
+    model_name = getattr(llm, "model", None) or getattr(llm, "_llm_type", "unknown")
 
     async def agent(state: ChatState) -> dict:
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
         response = await llm_with_tools.ainvoke(messages)
+        # Metric: per-LLM-call token usage (summed by correlationId = per task).
+        # Fake LLM reports no usage -> nulls. Cost = total_tokens x model rate.
+        usage = getattr(response, "usage_metadata", None) or {}
+        try:
+            cid = get_runtime(RuntimeContext).context.correlation_id
+        except Exception:
+            cid = None
+        log_event("orchestrator", "llm_call", cid, model=model_name,
+                  input_tokens=usage.get("input_tokens"),
+                  output_tokens=usage.get("output_tokens"),
+                  total_tokens=usage.get("total_tokens"))
         return {"messages": [response]}
 
     def route_after_agent(state: ChatState) -> str:

@@ -75,6 +75,18 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Langfuse / LangSmith UI tracing** | ⚠️ Config-level | Not wired as a dependency (avoids an external service in a take-home). LangSmith is enable-by-env (`LANGSMITH_TRACING=1`); Langfuse is a drop-in callback handler — the signals above already exist to feed them |
 | **Metrics dashboards / alert thresholds** | ❌ | The raw signals are emitted; wiring Prometheus/Grafana + alert rules is an ops layer, out of scope |
 
+## 4c. Metrics
+
+| Metric | Measured? | Where |
+|---|---|---|
+| **Task success rate** | ✅ (offline) | eval harness prints per-case PASS/FAIL + `task success rate: N%` |
+| **Correct tool selection** | ✅ (offline) | eval asserts the right tool per case (E1 lookup, E6 search, …) |
+| **Parameter passing** | ✅ (offline) | binding/red-team asserts order_id + amount bound from the backend |
+| **Step count (iterations)** | ✅ (runtime) | `turn_summary.tool_calls` |
+| **Tool-call error rate** | ✅ (runtime) | `turn_summary.tool_errors` |
+| **LLM tokens per task** | ✅ (runtime) | `llm_call` log per model call (`input/output/total_tokens`); sum by correlationId = per-task tokens (null under the fake LLM) |
+| **Cost per task** | ⚠️ derived | tokens × model rate — we log tokens and leave the price as a config/ops concern (rates change); not hard-coded |
+
 ## 5. Evaluation & red-teaming
 
 - Automated: `uv run pytest` (99 tests) and `uv run python -m eval.harness` (6/6).

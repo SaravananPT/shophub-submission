@@ -191,7 +191,10 @@ async def main() -> int:
         print(f"[{mark}] {r.name:45} | {r.detail}")
         passed += r.passed
     print("=" * 52)
-    print(f"{passed}/{len(results)} cases passed")
+    rate = 100.0 * passed / len(results) if results else 0.0
+    # Metrics: task success rate; tool-selection & parameter correctness are
+    # asserted per case above (E1 tool choice, E5 order/amount binding, etc.).
+    print(f"{passed}/{len(results)} cases passed  |  task success rate: {rate:.0f}%")
     return 0 if passed == len(results) else 1
 
 

@@ -94,6 +94,20 @@ async def test_turn_summary_metric_logged(full_stack, tokens, caplog):
     assert s["tool_errors"] == 0         # happy path: no tool errors
     assert s["timed_out"] is False
 
+    # Token/cost metric: an llm_call event is logged per model call with token
+    # fields (null under the fake LLM, real counts under Gemini); summing these
+    # by correlationId gives total LLM tokens per completed task.
+    llm_calls = []
+    for rec in caplog.records:
+        try:
+            p = _json.loads(rec.getMessage())
+        except (ValueError, TypeError):
+            continue
+        if p.get("event") == "llm_call":
+            llm_calls.append(p)
+    assert llm_calls, "no llm_call token metric was logged"
+    assert {"input_tokens", "output_tokens", "total_tokens"} <= set(llm_calls[0])
+
 
 async def test_sse_approval_flow(full_stack, tokens):
     events = await _collect(full_stack["orch"] + "/chat",
