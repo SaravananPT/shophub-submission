@@ -111,13 +111,26 @@ A2A artifacts are structured JSON; the store's `Order`/`Principal`/
 `MutationRequest` are Pydantic. The final user-facing answer is intentionally
 **prose**, not forced JSON (the client is a chat/curl surface).
 
-**Memory** — short-term/buffer memory is the per-thread `messages` history;
-it is **durable** via the Postgres checkpointer (survives restart, per thread).
-Rolling **summary memory** is not implemented (that is the documented
-context-overflow gap). **Episodic / cross-session memory is intentionally
-absent**: for an order assistant the authoritative long-term store *is the order
-database*, re-queried (permission-filtered) each turn — remembering derived facts
-would risk serving stale or cross-tenant data.
+**Memory (hybrid: in-context + external).**
+- *In-context* — the per-thread `messages` history passed to the model each turn.
+- *External* — two layers: the **Postgres checkpointer** (durable conversation
+  state, survives restart) and the **order database** (authoritative facts).
+- Critically, **decisions and commitments are structured external state, not free
+  text**: `executed_proposals` (decisions taken), `pending_proposal` (open
+  commitment), and the signed grant (order id + amount, verbatim). Named entities
+  live in the order DB.
+
+**Episodic / cross-session memory is intentionally absent**: the order database
+*is* the long-term store, re-queried (permission-filtered) each turn — remembering
+derived facts would risk serving stale or cross-tenant data.
+
+**Summary memory is not implemented** (the documented context-overflow gap), but
+the architecture already de-risks it: because decisions, commitments and named
+entities live in structured state/DB — never only in summarizable chat text — a
+future summarizer can safely compress *conversational filler only*. The strategy
+would be: keep the last N turns and all tool-call/result pairs verbatim, preserve
+the proposal/approval records and order ids/amounts/names verbatim, and summarize
+older small talk — with the summary never treated as the source of truth.
 
 ## 5. Evaluation & red-teaming
 
