@@ -64,6 +64,44 @@ async def _order_status(a2a, order_id, bearer):
     return res["order"]["status"] if res.get("ok") else None
 
 
+def test_all_mutation_tools_are_gated_by_hitl():
+    """Safety net: any mutation-capable tool MUST be gated (routed to approval),
+    never runnable as a read tool. Fails loudly if a future tool drifts out of
+    the HITL set, so a new irreversible/financial action can't skip approval.
+    """
+    import re
+
+    from orchestrator.tools import (
+        ALL_TOOLS,
+        MUTATION_TOOLS,
+        PROPOSE_TOOLS,
+        READ_TOOLS,
+    )
+
+    propose_names = {t.name for t in PROPOSE_TOOLS}
+    read_names = {t.name for t in READ_TOOLS}
+
+    # 1. The proposal tools and the gated set must match exactly (no drift).
+    assert propose_names == MUTATION_TOOLS, (
+        f"PROPOSE_TOOLS {propose_names} != MUTATION_TOOLS {MUTATION_TOOLS} — "
+        "a proposal tool is not gated (or vice versa)")
+
+    # 2. A gated tool must NEVER also be a read tool (ToolNode runs READ_TOOLS,
+    #    which would auto-execute it without approval).
+    assert MUTATION_TOOLS.isdisjoint(read_names), (
+        f"mutation tool(s) {MUTATION_TOOLS & read_names} are in READ_TOOLS and "
+        "would execute without human approval")
+
+    # 3. Naming convention: anything that looks like a mutation must be gated —
+    #    catches a dev adding e.g. refund_order/execute_* as a read tool.
+    mutating = re.compile(r"(refund|cancel|execute|delete|mutate|charge)", re.I)
+    for t in ALL_TOOLS:
+        if mutating.search(t.name) and t.name not in MUTATION_TOOLS:
+            raise AssertionError(
+                f"tool {t.name!r} looks mutating but is not in MUTATION_TOOLS — "
+                "gate it through the human-in-the-loop path")
+
+
 async def test_refund_proposal_raises_without_mutation(hitl, tokens):
     g, a2a = hitl["graph"], hitl["a2a"]
     result = await _start(g, "refund order 1004", tokens["a"], "t1")
