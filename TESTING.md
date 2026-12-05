@@ -6,7 +6,7 @@ is automated vs. manual, and fake-LLM vs. real-Gemini.
 ## 1. Automated test suite (offline, no API key)
 
 ```bash
-uv run pytest          # 114 passed
+uv run pytest          # 115 passed
 ```
 
 | File | Covers |
@@ -82,6 +82,52 @@ unchanged.
 check, signed-grant mutation boundary, PII stripped at the agent) — so even when
 the real LLM was told to misbehave, it could not. Security is by design, not by
 prompt.
+
+## 5. Requirements traceability (R0–R11 + S3)
+
+| Req | Status | Evidence |
+|-----|--------|----------|
+| R0 mock store (multi-tenant, legacy 200+status:false) | ✅ | `store_api/`, `test_store_api.py` |
+| R1 LangGraph orchestrator + tools | ✅ | `orchestrator/graph.py`, eval E1/E2 |
+| R2 networked A2A agent (card discovery, JSON-RPC, 2 ports) | ✅ | `common/a2a.py`, `orders_agent/`, `test_a2a.py` |
+| R3 credential forwarding + tenant isolation | ✅ | `test_tenant_isolation.py` |
+| R4 injection neutralize / PII redact / fail-closed | ✅ | `test_guardrails.py`, red-team |
+| R5 human-in-the-loop approve/reject | ✅ | `test_hitl.py` |
+| R6 SSE streaming (tool_started/finished) | ✅ | `test_sse.py` |
+| R7 Postgres persistence across restart | ✅ | `test_persistence.py` + Docker |
+| R8 offline pytest (no key) | ✅ | 115 passing |
+| R9 eval harness, per-case pass/fail | ✅ | 6/6 |
+| R10 docker compose (4 services) | ✅ | clean rebuild healthy |
+| R11 DESIGN (1–3 pages) | ✅ | `DESIGN.md` |
+| S3 correlation ids (selected stretch) | ✅ | `common/correlation.py`, `test_correlation.py` |
+
+Token/cost + tool-latency metrics are **supplemental instrumentation**, not a
+complete S2 (no per-merchant rate limiting / stream-level accounting).
+
+## 6. Engineering defects found & corrected (self-audit)
+
+| Defect | Fix | Test |
+|--------|-----|------|
+| User-typed PII reached the model/checkpoint | `redact_user_text` on the chat message (emails + phone-like only; ids/dates/amounts kept) | `test_audit3_regressions.py` |
+| Fake LLM matched `refunded`/`cancelled` as mutations | whole-word verb + order-id + read/negation exclusion | `test_audit3_regressions.py` |
+| Fake fallback claimed "processed/completed" | neutral "recorded for review" fallback | `test_audit3_regressions.py` |
+| Config drift (retired `gemini-2.5-flash`; prices not forwarded) | all → `gemini-3.5-flash-lite`; `PRICE_*` forwarded | — |
+| Raw `str(e)` returned to the model | actionable `agent_unavailable`; detail → logs only | `test_resilience.py` |
+| Prior audits: authorize-before-replay, merchant-scoped idempotency, immutable thread binding, tasks/get ownership, target_status, timeout/retry | see `test_audit_regressions.py`, `test_audit2_regressions.py` | — |
+
+## 7. Performance (measured, fake-LLM, Docker over HTTP, M1/Colima)
+Read turn (2 model steps, 1 A2A call, 2 store calls), n=30 after 3 warm-ups:
+**p50 15.9 ms, p95 17.6 ms, mean 15.9 ms, 30/30 success** (~6 ms in-process).
+Real Gemini (`gemini-3.5-flash-lite`) is model-dominated (~1–3 s/turn), not
+load-tested to avoid paid quota. Measured ≠ estimated, clearly separated here.
+
+## 8. Reproduction
+```bash
+uv sync --frozen
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run pytest          # 115 passed
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run python -m eval.harness  # 6/6
+docker compose up -d --build                                   # 4 healthy; see DEMO.md
+```
 
 ## How to run the real-Gemini stack (optional)
 

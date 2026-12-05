@@ -45,6 +45,17 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 > HITL triggers on **action type** (all refund/cancel), not model confidence —
 > so 100% of irreversible/financial actions need a human, not just "unsure" ones.
 
+**Grant lifecycle (why single-use holds, and its boundary).** `/approve` verifies
+ownership → mints an HMAC grant (fields above + nonce + expiry) → resumes the
+graph to `execute`. The Orders Agent verifies signature + expiry, re-binds the
+caller via `/auth/me`, pre-checks the amount, then calls the store with
+`Idempotency-Key = nonce`; the store checks the expected status and applies the
+transition atomically under its lock. Single-use = at-most-once resume
+(per-thread lock) + store nonce idempotency. A lost `/approve` response yields an
+`uncertain` outcome (no end-to-end client retry). This is **at-most-once +
+idempotent retry**, i.e. effectively-once under a single-process store — **not**
+distributed exactly-once, which we do not claim.
+
 ## 4. Agent reliability (loops, timeouts, recovery, fallback)
 
 | Mechanism | Status | How | Code | Test |

@@ -12,6 +12,14 @@ venv/
 .env.local
 *.key
 
+# Local databases, checkpoints, logs, backups
+*.sqlite
+*.sqlite-*
+*.db
+*.log
+shophub_checkpoints*
+*.bundle
+
 # uv
 .uv/
 
