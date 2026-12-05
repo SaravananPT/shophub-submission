@@ -64,6 +64,38 @@ async def test_eval_harness_runs_green():
     assert await main() == 0
 
 
+async def test_hallucinated_tool_call_recovers(config, tokens):
+    """A model that invents a nonexistent tool must not crash the graph: the
+    unknown tool returns an error-as-data ToolMessage and the turn completes."""
+    from langchain_core.messages import ToolMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from common.fake_llm import FinalStep, Rule, ScriptedFakeChatModel, ToolStep
+    from orchestrator.graph import build_graph
+
+    store = LiveServer(store_app(build_state(config))).start()
+    agent = LiveServer(agent_app(store_url=store.base_url)).start()
+    http = httpx.AsyncClient()
+    services.init_services(http, A2AClient(http, agent.base_url), store.base_url)
+    hallucinating = ScriptedFakeChatModel(rules=[
+        Rule(lambda q: True, lambda q: [ToolStep("delete_everything", {"x": 1}),
+                                        FinalStep("done")])])
+    graph = build_graph(hallucinating, InMemorySaver())
+    try:
+        res = await graph.ainvoke(
+            {"messages": [HumanMessage(content="hi")]},
+            config={"configurable": {"thread_id": "h"}, "recursion_limit": 10},
+            context=RuntimeContext(bearer_token=tokens["a"], thread_id="h",
+                                   correlation_id="c"))
+        tool_msgs = [m for m in res["messages"] if isinstance(m, ToolMessage)]
+        assert tool_msgs and "not a valid tool" in tool_msgs[0].content.lower()
+        assert isinstance(res["messages"][-1], AIMessage) and res["messages"][-1].content
+    finally:
+        await http.aclose()
+        agent.stop()
+        store.stop()
+
+
 async def test_a2a_retries_transient_then_succeeds():
     """Bounded retry recovers from transient 5xx/connect failures without the
     caller seeing an error."""

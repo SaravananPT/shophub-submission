@@ -55,9 +55,19 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **Goal-completion check** | ⚠️ implicit | Turn ends when the LLM stops requesting tools | — | — |
 | **Multi-action policy** | ✅ | One mutation proposal per turn; mixed/multiple tool calls are refused with every call answered | `graph.route_after_agent`, `policy_reject` | `test_audit_regressions.py` |
 
+## 4a. Key agent failure modes
+
+| Failure mode | Handled? | How |
+|---|---|---|
+| **Tool errors** | ✅ | Returned to the model as data (`not_found`/`unauthorized`/`agent_unavailable`); bounded retry on transient; truthful final answer |
+| **Hallucinated tool call** | ✅ | `ToolNode` rejects an unknown tool with an error-as-data ToolMessage; bad args caught by the pydantic tool schema; graph continues (`test_hallucinated_tool_call_recovers`) |
+| **Infinite loops** | ✅ | `recursion_limit` + per-turn timeout |
+| **Goal drift** | ⚠️ Bounded by design | Order-only system prompt + tiny tool surface + HITL — the agent can't wander into any dangerous or out-of-scope action; no dedicated goal-tracker (shallow loop, not needed) |
+| **Context overflow** | ❌ Not handled (documented) | No history trimming/summarization. Low risk here (short conversations; Gemini flash has a large window). The safe fix — `trim_messages` preserving tool-call/result pairs, or rolling summarization — is a real feature deliberately left out of a 48h scope rather than bolted on in a way that could break tool-call pairing |
+
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (97 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (98 tests) and `uv run python -m eval.harness` (6/6).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.
