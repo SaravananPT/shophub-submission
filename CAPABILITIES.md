@@ -76,6 +76,28 @@ risk surface demands, name production items as roadmap, and don't over-engineer
 | Unnecessary tool calls / cost analysis | ◐ | raw signals emitted (tool_calls, llm_call tokens); no analyzer dashboard |
 | Compare agent decisions vs expert workflows | ◐ | eval encodes expected tool/outcome per case (a lightweight "golden workflow"); no broad workflow-diff engine |
 
+## Scaling & serving (mostly a deployment layer — out of scope for a local take-home)
+
+| Concept | Status | Note |
+|---|---|---|
+| Streaming responses | ✅ | SSE (`tool_started`/`finished`/`message`/`done`) |
+| Fully async | ✅ | FastAPI + httpx + LangGraph async throughout |
+| Health checks | ✅ | `/healthz` on all 3 services + Docker healthchecks + ordered readiness |
+| Response-time / latency | ◐ | one measured turn (~ms fake, ~1–3s Gemini); no load test |
+| Async job + polling | ◐ | A2A `tasks/get` supports status polling; our calls are synchronous |
+| WebSocket | ✖ | assignment allows SSE **or** WS; chose SSE (simpler, sufficient) |
+| Webhooks / push notifications | ✖ | A2A push not implemented (documented) |
+| Load balancer / least-connections / sticky sessions | ✖ | single instance; multi-replica is the documented single-orchestrator limitation (needs a DB lock + LB) |
+| Queuing / load-leveling / throttling | ✖ (partial) | per-thread lock serializes same-thread work (per-thread leveling); no global queue |
+| Global rate limiting / token-bucket / per-user limits | ✖ | stretch S2, not done; belongs at an API gateway |
+| Prompt compression | ✖ | *Not needed* — short prompts; relates to the context-overflow item |
+| Request batching (static / dynamic) | ✖ | LLM-serving infra (vLLM/TGI); the hosted Gemini API batches server-side — not our concern |
+| Throughput vs latency tuning | ✖ | no load profile; single-user demo scope |
+
+These are the **S1 stretch** territory (ECS Fargate + ALB + secrets) — sketched as a
+"what I'd do with another week," not built, because the task must run on one 8 GB
+machine via Colima and explicitly says *no unnecessary infra*.
+
 ## The honest meta-point (for the interview)
 Roughly **two-thirds of this list is implemented** (often under plain names:
 row/column security = tenant-scoping + PII allow-list; centralized memory = the
