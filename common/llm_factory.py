@@ -24,6 +24,9 @@ def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
         # Imported lazily so the fake path never requires the Google SDK/key.
         from langchain_google_genai import ChatGoogleGenerativeAI
 
+        # temperature=0 for determinism. Note: newer Gemini flash models use
+        # fixed sampling defaults and may ignore this — we still request it, and
+        # determinism in tests comes from the fake LLM, not the real model.
         return ChatGoogleGenerativeAI(model=settings.gemini_model, temperature=0)
 
     raise ValueError(f"Unknown LLM_PROVIDER: {settings.llm_provider!r}")

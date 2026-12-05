@@ -90,6 +90,18 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **LLM tokens per task** | ✅ (runtime) | `llm_call` log per model call (`input/output/total_tokens`); sum by correlationId = per-task tokens (null under the fake LLM) |
 | **Cost per task** | ⚠️ derived | tokens × model rate — we log tokens and leave the price as a config/ops concern (rates change); not hard-coded |
 
+## 4d. Prompt engineering choices
+
+| Technique | Used? | Rationale |
+|---|---|---|
+| **Zero-shot tool-calling** | ✅ | Structured system prompt + well-typed tool schemas; no examples needed |
+| **Structured system prompt** | ✅ | Explicit role, tone (concise/professional/factual), rules (untrusted data, PII unavailable, propose-for-mutations), and unknown-handling (admit uncertainty, never fabricate) — `SYSTEM_PROMPT` |
+| **Low temperature** | ✅ | `temperature=0` for determinism (newer Gemini flash may use fixed defaults; test determinism comes from the fake LLM) |
+| **Prompt chaining** | ✅ structural | The LangGraph graph is the chain: auth → agent ⇄ tools → answer; propose → execute |
+| **Chain-of-thought** | ⚠️ implicit | ReAct loop gives stepwise tool→observe→answer; no forced verbose CoT (keeps answers clean) |
+| **Few-shot** | ❌ | Unnecessary with typed tools; would add tokens/cost. (Agent Card skills carry usage examples, but these are not LLM few-shot) |
+| **Tree-of-thought** | ❌ | Overkill — ToT suits multi-path search, not order lookups |
+
 ## 5. Evaluation & red-teaming
 
 - Automated: `uv run pytest` (99 tests) and `uv run python -m eval.harness` (6/6).
