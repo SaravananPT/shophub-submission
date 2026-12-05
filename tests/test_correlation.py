@@ -56,3 +56,42 @@ async def test_correlation_id_end_to_end(stack, tokens, caplog):
 
     # The same id appears at the orchestrator, the A2A agent, and the store.
     assert {"orchestrator", "orders-agent", "store-api"} <= services_seen
+    # And the bearer token must never leak into those structured logs.
+    assert tokens["a"] not in caplog.text
+
+
+def test_runtime_logging_emits_info_without_caplog():
+    """Regression for the runtime logging defect: prove the 'shophub' logger is
+    actually configured to emit INFO in normal runtime — WITHOUT using
+    caplog.at_level to force the level (which is what masked the bug).
+
+    Before the fix, `configure_logging` did not exist and the logger inherited
+    root's WARNING level, so `isEnabledFor(INFO)` was False and nothing emitted.
+    """
+    import io
+    import logging
+
+    from common import correlation
+
+    # Simulate normal runtime startup (idempotent; what each create_app calls).
+    correlation.configure_logging()
+
+    # The core assertion: the logger emits INFO on its own, not via caplog.
+    assert correlation.logger.isEnabledFor(logging.INFO)
+
+    # Capture emission with our OWN handler (no caplog, no level override).
+    buf = io.StringIO()
+    probe = logging.StreamHandler(buf)
+    probe.setFormatter(logging.Formatter("%(message)s"))
+    correlation.logger.addHandler(probe)
+    try:
+        correlation.log_event("store-api", "request", "corr-runtime-xyz",
+                              path="/orders/lookup")
+    finally:
+        correlation.logger.removeHandler(probe)
+
+    line = buf.getvalue().strip().splitlines()[-1]
+    payload = json.loads(line)  # pure JSON — formatter emits the message verbatim
+    assert payload["service"] == "store-api"
+    assert payload["correlationId"] == "corr-runtime-xyz"
+    assert payload["path"] == "/orders/lookup"

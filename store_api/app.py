@@ -156,6 +156,8 @@ async def _mutate(
 
 
 def create_app(state: StoreState | None = None) -> FastAPI:
+    from common.correlation import configure_logging
+    configure_logging()  # emit structured JSON logs in normal runtime
     app = FastAPI(title="ShopHub Mock Store", version="0.1.0")
     app.state.store = state or build_state()
 

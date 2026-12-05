@@ -11,7 +11,7 @@ import httpx
 from fastapi import FastAPI, Request
 
 from common import a2a
-from common.correlation import log_event
+from common.correlation import configure_logging, log_event
 from common.settings import load_settings
 from orders_agent.skills import OrdersAgent, StoreError
 
@@ -35,6 +35,7 @@ def _skills_catalog() -> list[dict]:
 
 
 def create_app(store_url: str | None = None) -> FastAPI:
+    configure_logging()  # emit structured JSON logs in normal runtime
     settings = load_settings()
     store_url = store_url or settings.store_api_url
 

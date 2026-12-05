@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from common.a2a import A2AClient
-from common.correlation import log_event
+from common.correlation import configure_logging, log_event
 from common.llm_factory import get_chat_model
 from common.settings import load_settings
 from orchestrator.approvals import (
@@ -61,6 +61,7 @@ def _sse(event: str, data: dict) -> dict:
 
 
 def create_app() -> FastAPI:
+    configure_logging()  # emit structured JSON logs in normal runtime
     settings = load_settings()
 
     @asynccontextmanager
