@@ -42,6 +42,11 @@ from orchestrator.services import init_services
 from orchestrator.tools import MUTATION_TOOLS
 
 
+# Upper bound on a chat message (abuse / oversized-input guard). Generous for
+# real questions; rejects pathological payloads before they reach the model.
+MAX_MESSAGE_CHARS = 8000
+
+
 class ChatRequest(BaseModel):
     message: str
     conversation_id: str | None = None
@@ -125,6 +130,10 @@ def create_app() -> FastAPI:
     async def chat(req: ChatRequest, request: Request,
                    authorization: str | None = Header(default=None)):
         bearer = _bearer(authorization)
+        # Oversized-input guard before any auth/model work (413 Payload Too Large).
+        if len(req.message) > MAX_MESSAGE_CHARS:
+            raise HTTPException(status_code=413,
+                                detail=f"message exceeds {MAX_MESSAGE_CHARS} characters")
         _user, caller_merchant = await _resolve_caller(bearer)
         # Fail closed BEFORE the graph: a merchantless caller never enters it
         # (so it can never blank/overwrite a thread's merchant binding).

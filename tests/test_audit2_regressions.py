@@ -119,6 +119,19 @@ async def test_tasks_get_revalidates_current_caller(graph_stack, tokens):
 # --------------------------------------------------------------------------- #
 # Finding 2 — chat refused while a proposal is pending                         #
 # --------------------------------------------------------------------------- #
+async def test_oversized_message_rejected(orch_stack, tokens):
+    """Oversized input is rejected with 413 before any model work."""
+    orch = orch_stack["orch"]
+    async with httpx.AsyncClient() as c:
+        r = await c.post(orch + "/chat", json={"message": "x" * 9000},
+                         headers={"Authorization": f"Bearer {tokens['a']}"})
+        assert r.status_code == 413
+        # a normal-sized message still works
+        r2 = await c.post(orch + "/chat", json={"message": "look up order 1001"},
+                          headers={"Authorization": f"Bearer {tokens['a']}"})
+        assert r2.status_code == 200
+
+
 async def test_chat_refused_while_proposal_pending(orch_stack, tokens):
     orch = orch_stack["orch"]
     _, events = await _collect(orch + "/chat", {"message": "refund order 1004"}, tokens["a"])

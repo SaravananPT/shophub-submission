@@ -98,6 +98,22 @@ These are the **S1 stretch** territory (ECS Fargate + ALB + secrets) — sketche
 "what I'd do with another week," not built, because the task must run on one 8 GB
 machine via Colima and explicitly says *no unnecessary infra*.
 
+## API design & robustness
+
+| Concept | Status | Note |
+|---|---|---|
+| Service decomposition | ✅ | store / orders-agent / orchestrator as separate services |
+| Error clarity | ✅ | typed HTTP codes (401/403/404/409/413) + controlled JSON-RPC errors + errors-as-data to the model |
+| Request idempotency / idempotency key | ✅ | mutation nonce = store `Idempotency-Key`; safe retry |
+| Input size limit | ✅ | `MAX_MESSAGE_CHARS` (8000) → 413 before auth/model work |
+| Unit + integration tests | ✅ | unit (sanitize/security) + genuine-TCP integration (A2A/SSE/persistence) |
+| Performance test | ◐ | one measured turn; no load test |
+| Statelessness (to scale) | ◐ | store/agent stateless; orchestrator stateless except the in-process per-thread lock (documented single-instance limit) |
+| Caching | ◐ | agent card cached in-process; order data deliberately **not** cached (freshness + tenant safety) |
+| API versioning (URL/header) | ✖ | no `/v1` prefix; the A2A card carries `protocolVersion`/`version`. A prod add |
+| Redis | ✖ | forbidden by the brief; not needed |
+| API gateway | ✖ | prod layer (would host rate-limit/authn/versioning) |
+
 ## The honest meta-point (for the interview)
 Roughly **two-thirds of this list is implemented** (often under plain names:
 row/column security = tenant-scoping + PII allow-list; centralized memory = the
