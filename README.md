@@ -12,6 +12,7 @@ SSE streaming, and durable Postgres persistence.
 - Architecture, trade-offs, and limitations: [`DESIGN.md`](DESIGN.md).
 - Guardrails & reliability mechanisms: [`GUARDRAILS.md`](GUARDRAILS.md).
   Full test/verification record (incl. live-Gemini red team): [`TESTING.md`](TESTING.md).
+- Advanced-concept coverage (honest ✅/partial/not matrix): [`CAPABILITIES.md`](CAPABILITIES.md).
 
 ## Architecture
 
