@@ -6,7 +6,7 @@ is automated vs. manual, and fake-LLM vs. real-Gemini.
 ## 1. Automated test suite (offline, no API key)
 
 ```bash
-uv run pytest          # 95 passed
+uv run pytest          # 97 passed
 ```
 
 | File | Covers |

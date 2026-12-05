@@ -25,6 +25,7 @@ the card's advertised `url` — it never imports the agent's logic.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 from urllib.parse import urlparse
@@ -169,24 +170,51 @@ class A2AClient:
     """
 
     def __init__(self, http: httpx.AsyncClient, base_url: str,
-                 *, default_timeout: float = 10.0):
+                 *, default_timeout: float = 10.0, retries: int = 2,
+                 backoff_base: float = 0.1):
         self._http = http
         self._base_url = base_url.rstrip("/")
         self._card: dict | None = None
         self._default_timeout = default_timeout
+        self._retries = retries
+        self._backoff_base = backoff_base
+
+    async def _request_with_retry(self, make_request, what: str) -> httpx.Response:
+        """Issue an HTTP request with bounded exponential backoff.
+
+        Retries ONLY transient failures — connect/timeout errors and HTTP 5xx —
+        because those are the ones a retry can fix. It does NOT retry 4xx (client
+        errors) or JSON-RPC business errors. This is safe to retry: read skills
+        are naturally idempotent, and the only mutation (`execute_mutation`)
+        carries a nonce that the Store API dedups, so a retried mutation never
+        double-applies.
+        """
+        last: Exception | None = None
+        for attempt in range(self._retries + 1):
+            try:
+                resp = await make_request()
+                if resp.status_code >= 500:
+                    last = A2AError(f"{what}: HTTP {resp.status_code}")
+                else:
+                    return resp
+            except (httpx.TransportError, httpx.TimeoutException) as e:
+                last = A2AError(f"{what} failed: {e}")
+            if attempt < self._retries:
+                await asyncio.sleep(self._backoff_base * (2 ** attempt))
+        raise last if last else A2AError(f"{what} failed")
 
     async def fetch_agent_card(self) -> dict:
         """GET the well-known Agent Card and cache it (one network discovery)."""
         if self._card is None:
+            resp = await self._request_with_retry(
+                lambda: self._http.get(self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
+                                       timeout=self._default_timeout),
+                "agent discovery")
             try:
-                resp = await self._http.get(
-                    self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
-                    timeout=self._default_timeout,
-                )
                 resp.raise_for_status()
-                self._card = resp.json()
             except httpx.HTTPError as e:
                 raise A2AError(f"agent discovery failed: {e}") from e
+            self._card = resp.json()
         return self._card
 
     @property
@@ -225,13 +253,13 @@ class A2AClient:
         if correlation_id:
             headers["X-Correlation-Id"] = correlation_id
 
+        resp = await self._request_with_retry(
+            lambda: self._http.post(endpoint, json=payload, headers=headers,
+                                    timeout=timeout or self._default_timeout),
+            f"A2A call to {skill_name}")
         try:
-            resp = await self._http.post(
-                endpoint, json=payload, headers=headers,
-                timeout=timeout or self._default_timeout,
-            )
-            resp.raise_for_status()
-        except httpx.HTTPError as e:  # connect error, timeout, 5xx, etc.
+            resp.raise_for_status()      # non-retriable 4xx -> surface as error
+        except httpx.HTTPError as e:
             raise A2AError(f"A2A call to {skill_name} failed: {e}") from e
         body = resp.json()
 

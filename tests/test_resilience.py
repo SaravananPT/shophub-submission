@@ -64,6 +64,56 @@ async def test_eval_harness_runs_green():
     assert await main() == 0
 
 
+async def test_a2a_retries_transient_then_succeeds():
+    """Bounded retry recovers from transient 5xx/connect failures without the
+    caller seeing an error."""
+    from common import a2a as a2a_mod
+
+    calls = {"card": 0, "rpc": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == a2a_mod.AGENT_CARD_WELL_KNOWN_PATH:
+            calls["card"] += 1
+            return httpx.Response(200, json={
+                "protocolVersion": "0.3.0", "name": "x",
+                "url": "http://agent/", "skills": []})
+        calls["rpc"] += 1
+        if calls["rpc"] < 3:               # fail twice, succeed on the 3rd
+            return httpx.Response(503, text="busy")
+        task = a2a_mod.make_task_result(context_id="c", artifact_data={"ok": True},
+                                        artifact_name="r")
+        return httpx.Response(200, json=a2a_mod.jsonrpc_result("1", task))
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http:
+        client = a2a_mod.A2AClient(http, "http://agent", retries=2, backoff_base=0.001)
+        out = await client.call_skill("lookup_order", {"id": 1}, bearer="t", context_id="c")
+        assert out == {"ok": True}
+        assert calls["rpc"] == 3           # proves it retried twice then succeeded
+
+
+async def test_a2a_retry_gives_up_after_bound():
+    """Persistent 5xx exhausts the retry budget and surfaces a clean A2AError."""
+    from common import a2a as a2a_mod
+
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == a2a_mod.AGENT_CARD_WELL_KNOWN_PATH:
+            return httpx.Response(200, json={
+                "protocolVersion": "0.3.0", "name": "x",
+                "url": "http://agent/", "skills": []})
+        attempts["n"] += 1
+        return httpx.Response(503, text="down")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http:
+        client = a2a_mod.A2AClient(http, "http://agent", retries=2, backoff_base=0.001)
+        with pytest.raises(A2AError):
+            await client.call_skill("lookup_order", {"id": 1}, bearer="t", context_id="c")
+        assert attempts["n"] == 3          # 1 initial + 2 retries, then gives up
+
+
 async def test_turn_timeout_emits_error_and_ends():
     """A hung node must not block forever: the per-turn wall-clock budget emits
     a timeout error event and ends the turn."""

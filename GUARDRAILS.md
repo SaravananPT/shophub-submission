@@ -51,12 +51,13 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | **State validation** | ✅ | Mutations revalidate order state atomically at execution | `orders_agent/skills.py` | `test_hitl.py` |
 | **Human-intervention fallback** | ✅ | Every mutation falls back to a human approval step | `graph.py` | `test_hitl.py` |
 | **Per-call network timeouts** | ✅ | httpx timeouts (10s) on store/agent calls | `skills.py`, `a2a.py` | implicit |
+| **Bounded retry + backoff** | ✅ | A2A calls retry transient failures (connect/timeout/5xx) with exponential backoff; **not** 4xx or business errors. Safe: reads are idempotent, mutations carry a nonce the store dedups | `common/a2a.py` (`_request_with_retry`) | `test_resilience.py` (recovers / gives-up) |
 | **Goal-completion check** | ⚠️ implicit | Turn ends when the LLM stops requesting tools | — | — |
 | **Multi-action policy** | ✅ | One mutation proposal per turn; mixed/multiple tool calls are refused with every call answered | `graph.route_after_agent`, `policy_reject` | `test_audit_regressions.py` |
 
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (95 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (97 tests) and `uv run python -m eval.harness` (6/6).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.
