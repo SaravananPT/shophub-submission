@@ -2,7 +2,7 @@
 
 Everything here is process-local. State does not survive a restart (it resets
 to the seed). That is fine for a mock — but it bounds the durability of the
-idempotency ledger; see GUARDRAILS.md "Action guardrails" (grant lifecycle).
+idempotency ledger; see DESIGN.md "in-memory Store API limitations".
 """
 
 from __future__ import annotations
@@ -78,10 +78,17 @@ class StoreState:
         principals: dict[str, Principal],
         merchants: dict[str, str],
         orders: dict[int, Order],
+        *,
+        require_approval_grant: bool = False,
+        approval_signing_key: str = "",
     ) -> None:
         self.principals = principals          # token -> Principal
         self.merchants = merchants            # merchant_id -> display name
         self.orders = orders                  # order id -> Order
+        # Defence-in-depth (P3): optionally require a valid approval grant on
+        # mutations (see store_api/config.py). Key is for VERIFY only.
+        self.require_approval_grant = require_approval_grant
+        self.approval_signing_key = approval_signing_key
         # Idempotency ledger: Idempotency-Key -> recorded successful result.
         self.idempotency: dict[str, dict] = {}
         # Serializes the read-check-write critical section for mutations so
@@ -181,4 +188,6 @@ def build_state(config: StoreConfig | None = None) -> StoreState:
         cfg.no_merchant_token: Principal(user="auditor", merchant_id=None),
     }
     merchants = {"acme": "Acme Supplies", "globex": "Globex Retail"}
-    return StoreState(principals=principals, merchants=merchants, orders=_seed_orders())
+    return StoreState(principals=principals, merchants=merchants, orders=_seed_orders(),
+                      require_approval_grant=cfg.require_approval_grant,
+                      approval_signing_key=cfg.approval_signing_key)

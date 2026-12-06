@@ -54,10 +54,16 @@ class OrdersAgent:
             raise StoreError(f"store request failed: {e}") from e
 
     async def _post(self, path: str, body: dict, *, bearer: str,
-                    correlation_id: str | None, idempotency_key: str | None) -> httpx.Response:
+                    correlation_id: str | None, idempotency_key: str | None,
+                    approval_grant: str | None = None) -> httpx.Response:
         headers = self._headers(bearer, correlation_id)
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        # Defence-in-depth: forward the approval grant so the store can
+        # independently authorize the mutation (enforced only when the store
+        # opts in; otherwise ignored). The grant is already verified here.
+        if approval_grant:
+            headers["X-Approval-Grant"] = approval_grant
         try:
             return await self._http.post(self._store_url + path, json=body,
                                          headers=headers, timeout=self._timeout)
@@ -106,6 +112,16 @@ class OrdersAgent:
             raise StoreError(f"orders returned HTTP {resp.status_code}")
         orders = resp.json()
         if paid_older_than_days is not None:
+            # PROXY (documented): the mock schema has `placed_at` but NO
+            # `paid_at`, so "PAID and not shipped for N days" is approximated as
+            # "status == PAID AND order AGE (now - placed_at) > N days". Because
+            # an order is placed BEFORE it is paid (placed_at <= paid_at), order
+            # age >= time-since-payment: this is an UPPER bound that can
+            # OVERESTIMATE the delay. It may flag an order placed long ago but
+            # paid recently (false positive); it never misses a genuinely old
+            # payment (no false negative). If the schema gains paid_at, swap
+            # placed_at for it here — nothing else changes. See DESIGN.md
+            # "delayed-order filtering".
             cutoff = datetime.now(timezone.utc) - timedelta(days=int(paid_older_than_days))
             orders = [o for o in orders
                       if o.get("status") == "PAID" and _parse_dt(o["placed_at"]) < cutoff]
@@ -134,12 +150,16 @@ class OrdersAgent:
         bypassing approval. At execution time we re-resolve the caller's
         merchant, re-read the order, and revalidate state and amount.
 
-        PRODUCTION BOUNDARY: the Store API itself still exposes POST
-        /orders/refund and /orders/cancel. Those are protected only by tenant
-        auth, not by the grant — so the Store API must remain inside the trusted
-        network (not publicly reachable). In this demo compose, only the
-        orchestrator port is published; the store is internal. A production
-        deployment must enforce that boundary (private subnet / network policy).
+        DEFENCE IN DEPTH: the agent also FORWARDS this grant to the Store API as
+        the X-Approval-Grant header. When the store runs with
+        REQUIRE_APPROVAL_GRANT enabled (the hardened docker-compose default), the
+        store independently verifies the grant is bound to the caller's merchant,
+        the order and the action — so a direct internal call to POST
+        /orders/refund / /orders/cancel cannot bypass the approved workflow even
+        with a valid bearer. The network boundary (store published to no host;
+        only the orchestrator port exposed) remains the first line of defence;
+        grant verification at the store is the second. See store_api/app.py
+        (`_authorize_grant`) and tests/test_mutation_authz.py.
         """
         token = args.get("grant")
         if not token:
@@ -184,7 +204,8 @@ class OrdersAgent:
                                 {"id": grant["order_id"],
                                  "expected_status": grant.get("current_status")},
                                 bearer=bearer, correlation_id=correlation_id,
-                                idempotency_key=grant["nonce"])
+                                idempotency_key=grant["nonce"],
+                                approval_grant=token)
         if resp.status_code == 200:
             return {"ok": True, "status": "executed", "action": action,
                     "nonce": grant["nonce"],

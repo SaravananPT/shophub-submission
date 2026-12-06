@@ -56,7 +56,13 @@ async def search_orders(status: str | None = None,
                         paid_older_than_days: int | None = None) -> str:
     """Search this merchant's orders. Optional `status`
     (PLACED/PAID/SHIPPED/DELIVERED/CANCELLED/REFUNDED) and/or
-    `paid_older_than_days` to find PAID orders older than N days."""
+    `paid_older_than_days` to find PAID orders whose AGE exceeds N days.
+
+    Note: the data has an order-placed time but no separate payment time, so
+    "paid for more than N days" is measured from when the order was PLACED.
+    Because an order is placed before it is paid, this age can be LONGER than
+    the true time since payment, so results may include orders paid more
+    recently than N days ago (it over-, never under-, estimates the delay)."""
     args: dict = {}
     if status:
         args["status"] = status

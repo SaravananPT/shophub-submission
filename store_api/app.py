@@ -23,6 +23,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
+from common.security import GrantError, verify_grant
 from store_api.data import (
     Order,
     OrderStatus,
@@ -34,6 +35,60 @@ from store_api.data import (
 )
 
 _ORDER_NOT_FOUND = "Order not found"  # identical for unknown AND foreign orders
+
+# The target status each action is allowed to produce (grant/action binding).
+_ACTION_TARGET = {"refund": "REFUNDED", "cancel": "CANCELLED"}
+
+
+def _authorize_grant(
+    *,
+    state: StoreState,
+    grant_token: str | None,
+    merchant_id: str,
+    order_id: int,
+    action: str,
+    idempotency_key: str | None,
+) -> dict | None:
+    """Defence-in-depth mutation authorization (P3/F2).
+
+    Returns the verified grant payload when enforcement is ON (so the atomic
+    section can also enforce the SIGNED current_status and amount), or None when
+    disabled (plain mock contract, R0-compatible).
+
+    When enabled, a mutation must carry a valid HMAC approval grant that BINDS
+    to this exact request: same merchant (independently resolved from the bearer,
+    never from the grant), same order, same action, and — mandatorily — the
+    grant's single-use nonce AS the Idempotency-Key. Requiring the nonce-as-key
+    means one grant authorizes exactly one idempotent mutation and cannot be
+    replayed (with a different key, or with none). Verify-only (no minting) and
+    no credential elevation (the bearer still determines the merchant). 403 on
+    any failure (fail closed).
+    """
+    if not state.require_approval_grant:
+        return None
+    if not grant_token:
+        raise HTTPException(status_code=403, detail="Missing approval grant")
+    try:
+        grant = verify_grant(grant_token, state.approval_signing_key)
+    except GrantError as e:
+        raise HTTPException(status_code=403, detail=f"Invalid approval grant: {e}")
+    # Bind the grant to the authenticated caller and the requested mutation.
+    if grant.get("merchant_id") != merchant_id:
+        raise HTTPException(status_code=403, detail="Grant not bound to this merchant")
+    if grant.get("order_id") != order_id:
+        raise HTTPException(status_code=403, detail="Grant not bound to this order")
+    if grant.get("action") != action \
+            or grant.get("target_status") != _ACTION_TARGET.get(action):
+        raise HTTPException(status_code=403, detail="Grant not bound to this action")
+    # The single-use nonce MUST be present AND be the Idempotency-Key — not
+    # optional. A grant replayed without a key, or under a different key, is
+    # refused, so one grant == one idempotent mutation.
+    if not idempotency_key:
+        raise HTTPException(status_code=403,
+                            detail="Idempotency-Key required (must equal the grant nonce)")
+    if grant.get("nonce") != idempotency_key:
+        raise HTTPException(status_code=403, detail="Grant/idempotency-key mismatch")
+    return grant
 
 
 class MutationRequest(BaseModel):
@@ -91,18 +146,39 @@ async def _mutate(
     action: str,
     expected_status: str | None,
     idempotency_key: str | None,
+    grant_token: str | None,
 ) -> dict:
     """Atomically validate and apply a refund/cancel for the caller's merchant.
 
-    Order of checks (all under one lock, so validation + transition are atomic):
+    Order of checks:
+      0. defence-in-depth grant authorization (P3/F2) — when enabled, require a
+         valid grant bound to this merchant/order/action and the nonce-as-key
+         BEFORE anything else, and return the signed payload;
+    then, all under one lock so validation + transition are atomic:
       1. idempotent replay — scoped to the authenticated merchant, so a cached
          result is only ever returned to the principal that created it;
       2. ownership — unknown/foreign orders are an identical 404 (no disclosure);
-      3. expected-state — if the caller asserts the order's prior status
-         (from a signed grant), it is re-checked here atomically (closes the
-         read-then-mutate TOCTOU gap);
-      4. transition legality.
+      3. expected-state — the prior status re-checked atomically. When a grant is
+         enforced this is the SIGNED current_status (not the request body), so a
+         caller cannot weaken or skip the TOCTOU check;
+      4. signed-amount — when a grant is enforced, the order total must still
+         equal the signed amount, validated atomically (closes the amount-drift
+         window the agent's earlier pre-check cannot cover);
+      5. transition legality.
     """
+    # (0) Authorize the approved-workflow grant (no-op/None unless enabled). Done
+    # before the lock: it's a pure auth check on the request, independent of state.
+    grant = _authorize_grant(state=state, grant_token=grant_token,
+                             merchant_id=principal.merchant_id, order_id=order_id,
+                             action=action, idempotency_key=idempotency_key)
+
+    # When enforcing, the atomic status check uses the SIGNED prior status, never
+    # the (untrusted) request body; the body value is otherwise used as-is (R0).
+    if grant is not None:
+        effective_expected = grant.get("current_status")
+    else:
+        effective_expected = expected_status
+
     allowed_from = can_refund if action == "refund" else can_cancel
     target = OrderStatus.REFUNDED if action == "refund" else OrderStatus.CANCELLED
 
@@ -125,15 +201,22 @@ async def _mutate(
         if order is None or order.merchant != principal.merchant_id:
             raise HTTPException(status_code=404, detail=_ORDER_NOT_FOUND)
 
-        # (3) Expected-state (atomic). Only applied when the caller asserts it.
-        if expected_status is not None and order.status.value != expected_status:
+        # (3) Expected-state (atomic). From the signed grant when enforcing.
+        if effective_expected is not None and order.status.value != effective_expected:
             raise HTTPException(
                 status_code=409,
-                detail=f"Order no longer in expected state {expected_status} "
+                detail=f"Order no longer in expected state {effective_expected} "
                        f"(now {order.status.value})",
             )
 
-        # (4) Transition legality.
+        # (4) Signed-amount (atomic) — only when a grant is enforced.
+        if grant is not None and abs(float(order.total) - float(grant.get("amount", -1))) > 1e-6:
+            raise HTTPException(
+                status_code=409,
+                detail="Order amount no longer matches the approved amount",
+            )
+
+        # (5) Transition legality.
         if not allowed_from(order.status):
             raise HTTPException(
                 status_code=409,
@@ -210,26 +293,28 @@ def create_app(state: StoreState | None = None) -> FastAPI:
     async def refund_order(
         body: MutationRequest,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        approval_grant: Annotated[str | None, Header(alias="X-Approval-Grant")] = None,
         principal: Principal = Depends(require_merchant),
         state: StoreState = Depends(get_state),
     ) -> dict:
         return await _mutate(
             state=state, principal=principal, order_id=body.id,
             action="refund", expected_status=body.expected_status,
-            idempotency_key=idempotency_key,
+            idempotency_key=idempotency_key, grant_token=approval_grant,
         )
 
     @app.post("/orders/cancel")
     async def cancel_order(
         body: MutationRequest,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        approval_grant: Annotated[str | None, Header(alias="X-Approval-Grant")] = None,
         principal: Principal = Depends(require_merchant),
         state: StoreState = Depends(get_state),
     ) -> dict:
         return await _mutate(
             state=state, principal=principal, order_id=body.id,
             action="cancel", expected_status=body.expected_status,
-            idempotency_key=idempotency_key,
+            idempotency_key=idempotency_key, grant_token=approval_grant,
         )
 
     return app
