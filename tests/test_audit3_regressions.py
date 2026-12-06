@@ -1,4 +1,4 @@
-"""Regression tests for the final engineering audit (ChatGPT review).
+"""Regression tests for the final engineering audit (independent review).
 
 Phase 3: read/negation queries must NOT produce mutation proposals.
 Phase 2: user-typed PII is redacted before it reaches the model / checkpoint,
