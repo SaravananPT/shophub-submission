@@ -3,7 +3,7 @@
 A grant authorizes exactly one mutation. The signature proves authenticity,
 integrity and binding of the grant's fields — it does NOT by itself prevent
 replay; single-use is enforced downstream (orchestrator at-most-once resume +
-Store API idempotency keyed by the grant nonce). See GUARDRAILS.md 'Action guardrails' (grant lifecycle).
+Store API idempotency keyed by the grant nonce). See DESIGN.md.
 
 Grant wire format:  base64url(json(payload)) + "." + hex(hmac_sha256(payload))
 Bound payload fields: proposal_id, thread_id, merchant_id, user_id, order_id,
@@ -36,6 +36,20 @@ def deterministic_proposal_id(thread_id: str, order_id: int, action: str,
     """Stable id so re-running the propose node (on resume) yields the same id."""
     raw = f"{thread_id}|{order_id}|{action}|{tool_call_id}".encode()
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def stable_nonce(proposal_id: str, key: str) -> str:
+    """Deterministic idempotency nonce bound to one proposal.
+
+    Every approval attempt for the SAME proposal mints a grant with the SAME
+    nonce, which is forwarded to the Store API as the Idempotency-Key. So a
+    mutation whose response was lost can be retried and will *dedupe* to the
+    original recorded result instead of applying a second financial action or
+    being misreported as a failure. Keyed by the signing secret so the nonce is
+    unguessable (a client can't pre-compute another proposal's idempotency key).
+    """
+    return hmac.new(key.encode(), f"nonce:{proposal_id}".encode(),
+                    hashlib.sha256).hexdigest()
 
 
 def _b64e(b: bytes) -> str:

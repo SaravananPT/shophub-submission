@@ -16,13 +16,20 @@ import json
 from typing import Annotated, TypedDict
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 from langgraph.runtime import get_runtime
 from langgraph.types import Command, interrupt
 
+from common.a2a import A2AError
 from common.correlation import log_event
 from common.security import deterministic_proposal_id
 from orchestrator.runtime import RuntimeContext
@@ -118,6 +125,48 @@ def target_status_for(action: str) -> str:
     return target
 
 
+def _trim_history(messages: list, max_messages: int) -> list:
+    """Bound the model-facing history by MESSAGE COUNT (not tokens).
+
+    Keeps at most the last `max_messages` messages, with the window starting on a
+    human message so no AI tool-call is split from its ToolMessage
+    (`token_counter=len` => each message counts as 1). `max_messages <= 0`
+    disables trimming. Best-effort: any failure returns the full history (never
+    breaks a turn to save tokens).
+
+    GUARANTEE: the CURRENT turn (everything from the last human message onward)
+    is ALWAYS preserved IN FULL, even if it alone exceeds `max_messages` — a
+    live turn's context and its complete tool-call/ToolMessage pairs outrank the
+    budget. (Without this, the trimmer would start-on-human past the current
+    turn and drop it entirely, yielding an empty window.)
+
+    LIMITATIONS: this bounds the NUMBER of messages, not their token size, so it
+    does not cap a single very large message, and a real model's context could
+    still overflow if individual messages are huge; and a single turn longer than
+    `max_messages` is kept whole (the cap is a floor of the current turn)."""
+    if max_messages is None or max_messages <= 0 or len(messages) <= max_messages:
+        return messages
+    # Start of the current turn = the last human message (turns begin on human).
+    last_human = max((i for i, m in enumerate(messages)
+                      if isinstance(m, HumanMessage)), default=0)
+    current_turn = messages[last_human:]
+    try:
+        from langchain_core.messages import trim_messages
+        trimmed = trim_messages(
+            messages, max_tokens=max_messages, token_counter=len,
+            strategy="last", start_on="human", include_system=False,
+            allow_partial=False,
+        )
+    except Exception:
+        return messages
+    # trim_messages returns a suffix; if it dropped the current turn (e.g. the
+    # current turn is longer than the window, leaving no human in range -> empty),
+    # fall back to the full current turn so the live turn is never lost.
+    if len(trimmed) < len(current_turn):
+        return current_turn
+    return trimmed
+
+
 def build_graph(llm: BaseChatModel, checkpointer):
     from common.settings import load_settings
     _settings = load_settings()
@@ -125,7 +174,13 @@ def build_graph(llm: BaseChatModel, checkpointer):
     model_name = getattr(llm, "model", None) or getattr(llm, "_llm_type", "unknown")
 
     async def agent(state: ChatState) -> dict:
-        messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
+        # Bound the history SENT to the model (the full history stays in the
+        # checkpoint). Keeps the most recent turns, starting on a human message
+        # so complete AI tool-call / ToolMessage pairs are preserved and never
+        # split. Security/approval state (pending_proposal, executed_proposals)
+        # lives in SEPARATE channels, so trimming messages never affects it.
+        history = _trim_history(state["messages"], _settings.max_history_messages)
+        messages = [SystemMessage(content=SYSTEM_PROMPT), *history]
         response = await llm_with_tools.ainvoke(messages)
         # Metric: per-LLM-call token usage (summed by correlationId = per task).
         # Fake LLM reports no usage -> nulls. Cost = total_tokens x model rate.
@@ -225,15 +280,32 @@ def build_graph(llm: BaseChatModel, checkpointer):
         rt = get_runtime(RuntimeContext).context
         proposal = state["pending_proposal"]
         grant = state["pending_grant"]
-        result = await svc.a2a_client.call_skill(
-            "execute_mutation", {"grant": grant}, bearer=rt.bearer_token,
-            context_id=rt.thread_id, correlation_id=rt.correlation_id)
+        # The node NEVER raises on a transport failure: it records the outcome as
+        # data and ALWAYS answers the tool call, so the message history stays
+        # valid (no dangling tool_call) and the agent can produce a final answer.
+        try:
+            result = await svc.a2a_client.call_skill(
+                "execute_mutation", {"grant": grant}, bearer=rt.bearer_token,
+                context_id=rt.thread_id, correlation_id=rt.correlation_id)
+        except A2AError as e:
+            # Outcome unconfirmed: the mutation MAY have applied. Record
+            # 'uncertain' and KEEP the approved proposal/grant so an /approve
+            # retry can reconcile it into a confirmed outcome.
+            log_event("orchestrator", "execute_uncertain", rt.correlation_id,
+                      proposal_id=proposal["proposal_id"], detail=str(e))
+            result = {"ok": False, "status": "uncertain",
+                      "action": proposal["action"], "order_id": proposal["order_id"],
+                      "error": "mutation result unconfirmed"}
         executed = {**(state.get("executed_proposals") or {}),
                     proposal["proposal_id"]: result}
+        unconfirmed = result.get("status") == "uncertain"
         return Command(goto="agent", update={
             "messages": [ToolMessage(tool_call_id=proposal["tool_call_id"],
                                      content=json.dumps(result))],
-            "pending_proposal": None, "pending_grant": None,
+            # Keep the proposal/grant ONLY while the outcome is unconfirmed (so a
+            # retry can recover); clear them once executed/failed is confirmed.
+            "pending_proposal": proposal if unconfirmed else None,
+            "pending_grant": grant if unconfirmed else None,
             "executed_proposals": executed,
         })
 

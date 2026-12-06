@@ -31,8 +31,8 @@ from common.settings import load_settings
 from orchestrator.approvals import (
     ApprovalError,
     approve_proposal,
-    pending_proposal,
     reject_proposal,
+    unresolved_mutation,
 )
 from orchestrator.checkpointer import open_checkpointer
 from orchestrator.graph import build_graph
@@ -175,19 +175,23 @@ def create_app() -> FastAPI:
                     if not thread_access_allowed(owner2, caller_merchant):
                         stats["error"] = True
                         yield _sse("error", {"message": "conversation belongs to another merchant"})
-                    elif await pending_proposal(graph, conv_id) is not None:
-                        # A proposal is awaiting approval; refuse ordinary chat
-                        # until it is approved or rejected (same lock as decisions).
-                        prop = await pending_proposal(graph, conv_id)
-                        yield _sse("error", {
-                            "message": "a proposal is awaiting approval; approve or "
-                                       "reject it before sending another message",
-                            "pending_proposal_id": prop["proposal_id"]})
                     else:
-                        async for ev in _stream_turn(graph, payload, config, context,
-                                                     timeout=settings.graph_turn_timeout):
-                            _tally(ev, stats)
-                            yield ev
+                        prop = await unresolved_mutation(graph, conv_id)
+                        if prop is not None:
+                            # A mutation is unresolved — awaiting approval OR
+                            # approved-but-unconfirmed (uncertain). Refuse ordinary
+                            # chat until it is approved/rejected or reconciled
+                            # (same lock as the decision endpoints).
+                            yield _sse("error", {
+                                "message": "a mutation on this conversation is "
+                                           "unresolved; approve, reject, or retry it "
+                                           "before sending another message",
+                                "pending_proposal_id": prop["proposal_id"]})
+                        else:
+                            async for ev in _stream_turn(graph, payload, config, context,
+                                                         timeout=settings.graph_turn_timeout):
+                                _tally(ev, stats)
+                                yield ev
             except Exception as e:  # pragma: no cover - defensive
                 stats["error"] = True
                 yield _sse("error", {"message": str(e)})

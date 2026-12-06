@@ -114,7 +114,9 @@ async def test_a2a_retries_transient_then_succeeds():
             return httpx.Response(503, text="busy")
         task = a2a_mod.make_task_result(context_id="c", artifact_data={"ok": True},
                                         artifact_name="r")
-        return httpx.Response(200, json=a2a_mod.jsonrpc_result("1", task))
+        import json as _j
+        req_id = _j.loads(request.content)["id"]   # echo the request id (as a real server does)
+        return httpx.Response(200, json=a2a_mod.jsonrpc_result(req_id, task))
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as http:

@@ -83,6 +83,10 @@ def _answer_from_tool(data: dict | None, fallback: str) -> str:
     if st == "executed" and data.get("ok"):
         o = data.get("order", {})
         return f"Done — order {o.get('id')} is now {o.get('status')}."
+    if st == "uncertain":
+        # Never imply success: the mutation may or may not have applied.
+        return ("I couldn't confirm whether that completed — please retry the "
+                "approval so I can verify before reporting success.")
     if st == "invalid_state":
         return "I couldn't complete that: the order is no longer in a valid state."
     if data.get("ok") is False:

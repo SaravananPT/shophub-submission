@@ -24,6 +24,9 @@ class Settings:
     # USD per 1M tokens — config, not a live fetch (no vendor price API).
     price_input_per_1m: float
     price_output_per_1m: float
+    # Max history messages sent to the model (<=0 disables trimming). Full
+    # history always stays in the checkpoint; this only bounds model input.
+    max_history_messages: int
 
 
 def load_settings() -> Settings:
@@ -41,4 +44,5 @@ def load_settings() -> Settings:
         graph_turn_timeout=float(os.getenv("GRAPH_TURN_TIMEOUT", "60")),
         price_input_per_1m=float(os.getenv("PRICE_INPUT_PER_1M", "0")),
         price_output_per_1m=float(os.getenv("PRICE_OUTPUT_PER_1M", "0")),
+        max_history_messages=int(os.getenv("MAX_HISTORY_MESSAGES", "40")),
     )
