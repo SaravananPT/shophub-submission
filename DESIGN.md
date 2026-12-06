@@ -100,14 +100,12 @@ grant, so a direct internal call can't bypass approval. Grant fields + lifecycle
 
 **Business rules.** Transitions: `cancel` only from PLACED/PAID, `refund` only
 from PAID/SHIPPED/DELIVERED; terminal states reject both (HTTP 409). Delayed-order
-filtering ("PAID, not shipped for N days") uses **order age** (`now − placed_at`)
-as a proxy for time since payment: the mock schema has `placed_at` but no
-`paid_at`. Since an order is placed before it is paid (`placed_at ≤ paid_at`),
-order age ≥ time-since-payment — an **upper bound** that can **overestimate** the
-delay: it may flag an order placed long ago but paid recently (false positive),
-though it never misses a genuinely old payment. Swap in `paid_at` if the schema
-ever provides it. Ambiguous financial requests (no order id) never execute a
-mutation.
+filtering ("PAID, not shipped for N days") is measured from the order's **payment
+time** (`paid_at`, a nullable column on the order): an order counts as delayed
+only if it is PAID *and* `now − paid_at > N days`. So an order placed long ago
+but paid recently is **not** flagged, and an order whose `paid_at` is unknown is
+**excluded** (we never invent a payment date). Ambiguous financial requests (no
+order id) never execute a mutation.
 
 Persistence is a LangGraph **Postgres checkpointer** (async SQLite offline). A
 pending interrupt is part of the checkpoint, so after an orchestrator restart the

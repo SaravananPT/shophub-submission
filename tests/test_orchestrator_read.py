@@ -69,7 +69,8 @@ async def test_paid_older_than_flow(orchestrator, tokens):
                      "which paid orders have not shipped in 3 days?", tokens["a"])
     tr = _tool_results(res["messages"])[0]
     ids = {o["id"] for o in tr["orders"]}
-    assert {1001, 1004, 1006} <= ids
+    # Payment-age filter: 1001/1006 paid >3d ago; 1004 paid recently -> excluded.
+    assert {1001, 1006} <= ids and 1004 not in ids
 
 
 async def test_merchantless_fails_closed(orchestrator, tokens):

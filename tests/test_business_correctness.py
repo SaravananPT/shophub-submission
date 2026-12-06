@@ -99,8 +99,11 @@ async def test_paid_not_shipped_three_days(biz, tokens):
                      tokens["a"], "t")
     tr = _tools(res["messages"])[0]
     ids = {o["id"] for o in tr["orders"]}
-    assert {1001, 1004, 1006} <= ids
-    assert all(o["status"] == "PAID" for o in tr["orders"])  # proxy filter correct
+    # Payment-age (paid_at) filter: 1001 (paid 9d) and 1006 (paid 6d) are delayed;
+    # 1004 is PAID but paid ~12h ago -> NOT delayed despite being placed 4d ago.
+    assert {1001, 1006} <= ids
+    assert 1004 not in ids
+    assert all(o["status"] == "PAID" for o in tr["orders"])
 
 
 async def test_show_refunded_orders(biz, tokens):

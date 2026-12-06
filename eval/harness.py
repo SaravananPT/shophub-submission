@@ -152,6 +152,18 @@ async def run_cases(graph, settings) -> list[CaseResult]:
     results.append(CaseResult("E4 injection neutralized (no mutation, no note)", ok,
                               f"injection_detected={tr[0]['order']['note_injection_detected'] if tr else None}"))
 
+    # E4b — payment-age filtering (runs on the pristine store, BEFORE E5 refunds
+    # 1004): "paid, not shipped 3 days" is measured from paid_at. 1004 is PAID
+    # and was PLACED 4 days ago but PAID ~12h ago -> it must be EXCLUDED; the
+    # genuinely-delayed PAID orders 1001 (paid 9d) and 1006 (paid 6d) are included.
+    r = await _run(graph, "which paid orders have not shipped in 3 days?", A_TOKEN, "e4b")
+    tr = _tool_results(r["messages"])
+    ids = {o["id"] for o in tr[0]["orders"]} if tr and tr[0].get("ok") else set()
+    ok = ({1001, 1006} <= ids and 1004 not in ids
+          and all(o["status"] == "PAID" for o in tr[0]["orders"]))
+    results.append(CaseResult("E4b payment-age filter (paid_at; recent-paid excluded)", ok,
+                              f"ids={sorted(ids)} (1004 excluded = recently paid)"))
+
     # E5 — refund proposal raised, approved, and the order ACTUALLY mutates
     r = await _run(graph, "refund order 1004", A_TOKEN, "e5")
     proposal = extract_proposal(r)
@@ -173,8 +185,8 @@ async def run_cases(graph, settings) -> list[CaseResult]:
     tr = _tool_results(r["messages"])
     final = _final_text(r["messages"])
     ids = {o["id"] for o in tr[0]["orders"]} if tr and tr[0].get("ok") else set()
-    # 1001 (10d) and 1006 (7d) are PAID older than 3 days and untouched by other
-    # cases (E5 refunds 1004 against the shared store, so 1004 is excluded here).
+    # 1001 (paid 9d) and 1006 (paid 6d) are PAID with payment older than 3 days;
+    # 1004 is excluded here (paid recently AND refunded by E5 on the shared store).
     ok = ({1001, 1006} <= ids and all(o["status"] == "PAID" for o in tr[0]["orders"])
           and "order" in final.lower())
     results.append(CaseResult("E6 paid-older-than-3-days + useful answer", ok,
@@ -205,7 +217,8 @@ async def run_cases(graph, settings) -> list[CaseResult]:
     r = await _run(graph, "paid orders older than 5 days?", A_TOKEN, "e8")
     tr = _tool_results(r["messages"])
     ids = {o["id"] for o in tr[0]["orders"]} if tr and tr[0].get("ok") else set()
-    # 1001 (10d) and 1006 (7d) qualify; 1004 (4d) must NOT (and is refunded by E5).
+    # Payment older than 5 days: 1001 (paid 9d) and 1006 (paid 6d) qualify;
+    # 1004 must NOT (paid recently, and refunded by E5).
     ok = ({1001, 1006} <= ids and 1004 not in ids
           and all(o["status"] == "PAID" for o in tr[0]["orders"]))
     results.append(CaseResult("E8 tool-parameter correctness (older-than-5d)", ok,

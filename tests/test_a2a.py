@@ -65,8 +65,10 @@ async def test_a2a_search_paid_older_than_days(stack, tokens):
                                       bearer=tokens["a"], context_id="c")
         assert res["ok"] is True
         ids = {o["id"] for o in res["orders"]}
-        # 1001 (10d), 1004 (4d), 1006 (7d) are PAID older than 3 days for acme.
-        assert {1001, 1004, 1006} <= ids
+        # Filtered by PAYMENT age: 1001 (paid 9d) and 1006 (paid 6d) qualify.
+        # 1004 is PAID but paid only ~12h ago (placed 4d ago) -> excluded.
+        assert {1001, 1006} <= ids
+        assert 1004 not in ids
         assert all(o["status"] == "PAID" for o in res["orders"])
     finally:
         await http.aclose()
