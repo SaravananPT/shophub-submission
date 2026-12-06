@@ -27,9 +27,14 @@ services:
     build: .
     command: ["uvicorn", "store_api.app:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *common-env
       STORE_MERCHANT_A_TOKEN: ${STORE_MERCHANT_A_TOKEN:-demo-merchant-a-token-local-only}
       STORE_MERCHANT_B_TOKEN: ${STORE_MERCHANT_B_TOKEN:-demo-merchant-b-token-local-only}
       STORE_NO_MERCHANT_TOKEN: ${STORE_NO_MERCHANT_TOKEN:-demo-no-merchant-token-local-only}
+      # Defence-in-depth (P3): require a valid, bound approval grant on mutations
+      # so the store does not rely on the network boundary alone. The store only
+      # VERIFIES with the shared key; it never mints a grant.
+      REQUIRE_APPROVAL_GRANT: ${REQUIRE_APPROVAL_GRANT:-true}
     # No ports published: internal only (mutation endpoints are not public).
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"]
