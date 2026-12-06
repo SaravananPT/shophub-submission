@@ -40,7 +40,10 @@ _FILTERED = "[filtered]"
 
 # Fields the Orders Agent is allowed to expose to the model. Note the absence
 # of customer_email and customer_phone — PII is dropped at the source.
-ORDER_ALLOWLIST = ("id", "merchant", "status", "total", "placed_at", "customer_name")
+# `paid_at` (nullable, not PII) is included so the model can reason about and
+# report payment timing; it passes through None-safe.
+ORDER_ALLOWLIST = ("id", "merchant", "status", "total", "placed_at", "paid_at",
+                   "customer_name")
 DEFAULT_CURRENCY = "USD"  # the mock store has no currency column (documented)
 
 

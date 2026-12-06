@@ -21,6 +21,23 @@ def _parse_dt(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _paid_before(order: dict, cutoff: datetime) -> bool:
+    """True if the order is PAID and its payment was captured before `cutoff`.
+
+    Payment age is measured from `paid_at` (the actual payment time), NOT from
+    `placed_at`. An order whose payment time is unknown (`paid_at` missing/null)
+    is EXCLUDED — we never invent a payment date — as is any non-PAID order.
+    The comparison is strict (`<`), so an order paid exactly at the threshold is
+    not yet counted as delayed.
+    """
+    if order.get("status") != "PAID":
+        return False
+    paid_at = order.get("paid_at")
+    if not paid_at:
+        return False
+    return _parse_dt(paid_at) < cutoff
+
+
 class StoreError(Exception):
     """Unexpected Store API/transport failure (mapped to a JSON-RPC error)."""
 
@@ -112,19 +129,13 @@ class OrdersAgent:
             raise StoreError(f"orders returned HTTP {resp.status_code}")
         orders = resp.json()
         if paid_older_than_days is not None:
-            # PROXY (documented): the mock schema has `placed_at` but NO
-            # `paid_at`, so "PAID and not shipped for N days" is approximated as
-            # "status == PAID AND order AGE (now - placed_at) > N days". Because
-            # an order is placed BEFORE it is paid (placed_at <= paid_at), order
-            # age >= time-since-payment: this is an UPPER bound that can
-            # OVERESTIMATE the delay. It may flag an order placed long ago but
-            # paid recently (false positive); it never misses a genuinely old
-            # payment (no false negative). If the schema gains paid_at, swap
-            # placed_at for it here — nothing else changes. See DESIGN.md
-            # "delayed-order filtering".
+            # "PAID and not shipped for N days" = status == PAID AND payment
+            # captured (paid_at) more than N days ago. Measured from the actual
+            # payment time, so an order placed long ago but paid recently is not
+            # flagged; an order whose paid_at is unknown is excluded (never
+            # guessed). See DESIGN.md "delayed-order filtering".
             cutoff = datetime.now(timezone.utc) - timedelta(days=int(paid_older_than_days))
-            orders = [o for o in orders
-                      if o.get("status") == "PAID" and _parse_dt(o["placed_at"]) < cutoff]
+            orders = [o for o in orders if _paid_before(o, cutoff)]
         return {"ok": True, "count": len(orders),
                 "orders": [sanitize_order(o) for o in orders]}
 
