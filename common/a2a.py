@@ -70,10 +70,20 @@ def data_part(data: dict) -> dict:
 
 
 def get_data_part(message_or_artifact: dict) -> dict | None:
-    """Return the `data` payload of the first data part, if any."""
-    for part in message_or_artifact.get("parts", []):
-        if part.get("kind") == "data":
-            return part.get("data")
+    """Return the `data` payload of the first data part, if any.
+
+    Tolerant of malformed input: non-dict messages/parts, non-list `parts`, and
+    data parts whose `data` is not an object all yield None rather than raising.
+    """
+    if not isinstance(message_or_artifact, dict):
+        return None
+    parts = message_or_artifact.get("parts")
+    if not isinstance(parts, list):
+        return None
+    for part in parts:
+        if isinstance(part, dict) and part.get("kind") == "data":
+            data = part.get("data")
+            return data if isinstance(data, dict) else None
     return None
 
 
@@ -203,8 +213,33 @@ class A2AClient:
                 await asyncio.sleep(self._backoff_base * (2 ** attempt))
         raise last if last else A2AError(f"{what} failed")
 
+    @staticmethod
+    def _safe_json(resp: httpx.Response, what: str):
+        """Parse a response body as JSON, turning malformed JSON into a
+        controlled A2AError instead of a raw ValueError/JSONDecodeError."""
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise A2AError(f"{what}: malformed JSON response") from e
+
+    @staticmethod
+    def _validate_card(card) -> dict:
+        """Validate the required Agent Card fields and endpoint URL shape."""
+        if not isinstance(card, dict):
+            raise A2AError("agent card is not a JSON object")
+        for field in ("name", "url", "skills"):
+            if field not in card:
+                raise A2AError(f"agent card missing required field {field!r}")
+        url = card["url"]
+        parsed = urlparse(url if isinstance(url, str) else "")
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise A2AError(f"agent card has an invalid endpoint url {url!r}")
+        if not isinstance(card["skills"], list):
+            raise A2AError("agent card 'skills' must be a list")
+        return card
+
     async def fetch_agent_card(self) -> dict:
-        """GET the well-known Agent Card and cache it (one network discovery)."""
+        """GET the well-known Agent Card, validate it, and cache it."""
         if self._card is None:
             resp = await self._request_with_retry(
                 lambda: self._http.get(self._base_url + AGENT_CARD_WELL_KNOWN_PATH,
@@ -214,7 +249,7 @@ class A2AClient:
                 resp.raise_for_status()
             except httpx.HTTPError as e:
                 raise A2AError(f"agent discovery failed: {e}") from e
-            self._card = resp.json()
+            self._card = self._validate_card(self._safe_json(resp, "agent discovery"))
         return self._card
 
     @property
@@ -240,9 +275,10 @@ class A2AClient:
             [data_part({"skill": skill_name, "args": args})],
             context_id=context_id,
         )
+        request_id = str(uuid.uuid4())
         payload = {
             "jsonrpc": JSONRPC_VERSION,
-            "id": str(uuid.uuid4()),
+            "id": request_id,
             "method": "message/send",
             "params": {"message": message, "metadata": {}},
         }
@@ -261,17 +297,31 @@ class A2AClient:
             resp.raise_for_status()      # non-retriable 4xx -> surface as error
         except httpx.HTTPError as e:
             raise A2AError(f"A2A call to {skill_name} failed: {e}") from e
-        body = resp.json()
+
+        body = self._safe_json(resp, f"A2A call to {skill_name}")
+        # --- JSON-RPC response envelope validation (controlled errors) ---
+        if not isinstance(body, dict):
+            raise A2AError("A2A response is not a JSON-RPC object")
+        if body.get("jsonrpc") != JSONRPC_VERSION:
+            raise A2AError(f"A2A response has wrong jsonrpc version {body.get('jsonrpc')!r}")
+        if body.get("id") != request_id:
+            raise A2AError("A2A response id does not match the request id")
+        if ("result" in body) == ("error" in body):
+            raise A2AError("A2A response must contain exactly one of result/error")
 
         if "error" in body:
-            err = body["error"]
+            err = body["error"] if isinstance(body["error"], dict) else {}
             raise A2AError(err.get("message", "A2A error"), code=err.get("code"))
 
-        task = body.get("result", {})
-        artifacts = task.get("artifacts", [])
-        if not artifacts:
+        task = body.get("result")
+        if not isinstance(task, dict):
+            raise A2AError("A2A result is not a task object")
+        artifacts = task.get("artifacts")
+        if not isinstance(artifacts, list) or not artifacts:
             raise A2AError("A2A task returned no artifacts")
+        if not isinstance(artifacts[0], dict):
+            raise A2AError("A2A artifact is malformed")
         data = get_data_part(artifacts[0])
-        if data is None:
-            raise A2AError("A2A artifact had no data part")
+        if not isinstance(data, dict):
+            raise A2AError("A2A artifact had no valid data part")
         return data
