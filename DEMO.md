@@ -126,16 +126,18 @@ docker compose logs orchestrator orders-agent store-api | grep corr-demo-001
 
 ## 14. Tests & eval (offline, no key)
 ```bash
-uv run pytest                       # 114 passed
-uv run python -m eval.harness       # 6/6 cases passed | task success rate: 100%
+uv run pytest                       # 188 passed
+uv run python -m eval.harness       # 16/16 cases passed | task success rate: 100%
 ```
 
 ## 15. Trade-offs & limitations
 - Hand-rolled **spec-aligned-subset** A2A (not full compliance); core structures
   validated against the official SDK types (`tests/test_a2a_sdk_interop.py`).
 - **At-most-once** approval (per orchestrator process) + store idempotency — **not**
-  distributed exactly-once; `/approve` lost-response returns an `uncertain` outcome.
-- In-memory store resets on its own restart; context-overflow (history trimming)
+  distributed exactly-once; a `/approve` lost-response returns an `uncertain`
+  outcome that is **recoverable** (a retry reconciles it via the stable key).
+- In-memory store resets on its own restart. Model-facing history is bounded by
+  **message count** (current turn always preserved); token-aware trimming is
   deferred. Full matrix in `GUARDRAILS.md` / `CAPABILITIES.md`.
 
 ## Teardown

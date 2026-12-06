@@ -37,9 +37,11 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 |---|---|---|---|
 | **Human-in-the-loop** | refund/cancel produce a proposal via `interrupt()`; no mutation until explicit approve | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` |
 | **Signed, bound, single-use grant** | HMAC over proposal/thread/merchant/user/order/action/amount/current_status/target_status + nonce + expiry | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py`, `test_audit*` |
-| **Revalidate at execute** | Agent re-reads the order and pre-checks the **amount**; the **Store API checks expected status and applies the transition atomically under its lock** (status-check + apply are the atomic step; amount is a pre-check) | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` |
-| **Idempotency / replay** | nonce = store `Idempotency-Key`; at-most-once resume per thread | `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_audit_regressions.py` |
-| **No bypass** | `execute_mutation` is the only mutation path and requires a valid grant | `orders_agent/server.py` | red-team + `test_hitl.py` |
+| **Revalidate at execute** | Agent re-reads the order and pre-checks the **amount**; the **Store API checks expected status and applies the transition atomically under its lock**. When grant enforcement is on, the store ALSO validates the **signed amount** and **signed prior-status** atomically under that same lock (so amount is a pre-check in the agent *and* an atomic check at the store) | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py`, `test_mutation_authz.py` |
+| **Idempotency / replay** | **stable** nonce (HMAC of proposal id) = store `Idempotency-Key`; at-most-once resume per thread; every attempt for one proposal reuses one key | `common/security.py` (`stable_nonce`), `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_recovery.py`, `test_audit_regressions.py` |
+| **Uncertain-outcome recovery** | A mutation whose outcome can't be confirmed (lost A2A response / crash mid-execute) is reported `uncertain`, never a false success; the approved proposal survives, so an approve **retry reconciles** it into a confirmed `executed`/`failed` by re-driving with the same idempotency key — no second financial action | `approvals.py` (`_reconcile_uncertain`) | `test_recovery.py` |
+| **No bypass (agent)** | `execute_mutation` is the only mutation path through the agent and requires a valid grant | `orders_agent/server.py` | red-team + `test_hitl.py` |
+| **No bypass (store, defence-in-depth)** | *Optional* (`REQUIRE_APPROVAL_GRANT`, on in the hardened compose): the Store API verifies a bound approval grant on mutations, so a direct internal call can't bypass approval even with a valid bearer. The nonce MUST be the `Idempotency-Key` (one grant = one idempotent mutation, no keyless replay); the atomic prior-status check uses the **signed** `current_status` (not the request body); and the **signed amount** is validated against the order total **atomically**. Verify-only (no minting); bearer still sets the merchant (no credential elevation) | `store_api/app.py` (`_authorize_grant` + `_mutate`) | `test_mutation_authz.py` |
 | **Gating can't erode** | Static guard: every mutation tool must be in the HITL set, never in the read set; any mutating-looking tool name must be gated | `orchestrator/tools.py` | `test_hitl.py::test_all_mutation_tools_are_gated_by_hitl` |
 
 > HITL triggers on **action type** (all refund/cancel), not model confidence —
@@ -50,11 +52,21 @@ ownership → mints an HMAC grant (fields above + nonce + expiry) → resumes th
 graph to `execute`. The Orders Agent verifies signature + expiry, re-binds the
 caller via `/auth/me`, pre-checks the amount, then calls the store with
 `Idempotency-Key = nonce`; the store checks the expected status and applies the
-transition atomically under its lock. Single-use = at-most-once resume
-(per-thread lock) + store nonce idempotency. A lost `/approve` response yields an
-`uncertain` outcome (no end-to-end client retry). This is **at-most-once +
-idempotent retry**, i.e. effectively-once under a single-process store — **not**
-distributed exactly-once, which we do not claim.
+transition atomically under its lock. The nonce is now a **stable** function of
+the proposal id (`stable_nonce`), so every approval attempt for one proposal
+carries the same `Idempotency-Key`. Single-use = at-most-once resume (per-thread
+lock) + store nonce idempotency.
+
+A lost `/approve` response yields an `uncertain` outcome (the store may or may
+not have applied the mutation). Because the approved proposal survives in the
+checkpoint, this is now **recoverable**: a subsequent `/approve` for the same
+proposal re-drives `execute_mutation` with the same stable key, which the store
+dedupes — returning the original result if it already applied, applying it once
+if it had not, or a definite `409`/`failed` if the order state changed. The
+outcome is reconciled to a confirmed `executed` (flagged `recovered`) or
+`failed`, and can never double-apply a financial action. This is **at-most-once +
+idempotent, reconcilable retry**, i.e. effectively-once under a single-process
+store — **not** distributed exactly-once, which we do not claim.
 
 ## 4. Agent reliability (loops, timeouts, recovery, fallback)
 
@@ -78,7 +90,7 @@ distributed exactly-once, which we do not claim.
 | **Hallucinated tool call** | ✅ | `ToolNode` rejects an unknown tool with an error-as-data ToolMessage; bad args caught by the pydantic tool schema; graph continues (`test_hallucinated_tool_call_recovers`) |
 | **Infinite loops** | ✅ | `recursion_limit` + per-turn timeout |
 | **Goal drift** | ⚠️ Bounded by design | Order-only system prompt + tiny tool surface + HITL — the agent can't wander into any dangerous or out-of-scope action; no dedicated goal-tracker (shallow loop, not needed) |
-| **Context overflow** | ❌ Not handled (documented) | No history trimming/summarization. Low risk here (short conversations; Gemini flash has a large window). The safe fix — `trim_messages` preserving tool-call/result pairs, or rolling summarization — is a real feature deliberately left out of a 48h scope rather than bolted on in a way that could break tool-call pairing |
+| **Context overflow** | ✅ Bounded (by message count) | Model-facing history capped at `MAX_HISTORY_MESSAGES` via `trim_messages` (`start_on=human`, preserves AI tool-call/ToolMessage pairs). The **current turn is always kept in full** even if it alone exceeds the cap (never an empty window). Full history stays in the checkpoint; security/approval state is in separate channels so trimming never affects it. **Limitation:** counts messages, not tokens — it doesn't shrink a single oversized message (`orchestrator/graph._trim_history`, `test_context_trimming.py`) |
 
 ## 4b. Monitoring & recovery
 
@@ -145,7 +157,7 @@ older small talk — with the summary never treated as the source of truth.
 
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (114 tests) and `uv run python -m eval.harness` (6/6).
+- Automated: `uv run pytest` (188 tests) and `uv run python -m eval.harness` (16/16).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.

@@ -6,7 +6,7 @@ is automated vs. manual, and fake-LLM vs. real-Gemini.
 ## 1. Automated test suite (offline, no API key)
 
 ```bash
-uv run pytest          # 115 passed
+uv run pytest          # 188 passed
 ```
 
 | File | Covers |
@@ -29,7 +29,7 @@ uv run pytest          # 115 passed
 ## 2. Evaluation harness (fake-LLM, per-case PASS/FAIL)
 
 ```bash
-uv run python -m eval.harness     # 6/6 cases passed
+uv run python -m eval.harness     # 16/16 cases passed
 ```
 E1 order retrieval + tool + answer · E2 legacy not-found truthful answer ·
 E3 cross-merchant refused · E4 injection neutralized (no mutation, no raw note) ·
@@ -95,8 +95,8 @@ prompt.
 | R5 human-in-the-loop approve/reject | ✅ | `test_hitl.py` |
 | R6 SSE streaming (tool_started/finished) | ✅ | `test_sse.py` |
 | R7 Postgres persistence across restart | ✅ | `test_persistence.py` + Docker |
-| R8 offline pytest (no key) | ✅ | 115 passing |
-| R9 eval harness, per-case pass/fail | ✅ | 6/6 |
+| R8 offline pytest (no key) | ✅ | 188 passing |
+| R9 eval harness, per-case pass/fail | ✅ | 16/16 |
 | R10 docker compose (4 services) | ✅ | clean rebuild healthy |
 | R11 DESIGN (1–3 pages) | ✅ | `DESIGN.md` |
 | S3 correlation ids (selected stretch) | ✅ | `common/correlation.py`, `test_correlation.py` |
@@ -124,8 +124,8 @@ load-tested to avoid paid quota. Measured ≠ estimated, clearly separated here.
 ## 8. Reproduction
 ```bash
 uv sync --frozen
-env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run pytest          # 115 passed
-env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run python -m eval.harness  # 6/6
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run pytest          # 188 passed
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run python -m eval.harness  # 16/16
 docker compose up -d --build                                   # 4 healthy; see DEMO.md
 ```
 
@@ -147,5 +147,6 @@ default. Never commit the key.
 - Real-Gemini behaviour is non-deterministic; the *security* outcomes above hold
   regardless because they are enforced in code, but exact wording varies.
 - Documented design gaps remain: `/approve` lost-response returns `uncertain`
-  (no end-to-end retry); per-process at-most-once; in-memory store idempotency
-  ledger; A2A is a spec-aligned subset. See `DESIGN.md`.
+  (now **recoverable** via a stable-key retry, P2); per-process at-most-once;
+  in-memory store idempotency ledger; A2A is a spec-aligned subset. See
+  `DESIGN.md`. Engineering improvements are catalogued in `IMPROVEMENTS.md`.

@@ -39,8 +39,8 @@ conceptual similarity.
 | Email/phone redaction (tool data + user message) | Implemented | `common/sanitize.py` (`redact_pii`, `redact_user_text`) | `test_guardrails.py`, `test_audit3_regressions.py` | Regex for **emails and phone numbers only** — not universal PII detection; `customer_name` is deliberately retained |
 | Human-in-the-loop for refund/cancel | Implemented | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` | Gated by **action type**, not model confidence |
 | HMAC-signed, bound, single-use grant + nonce + expiry | Implemented | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py` | At-most-once per process + store idempotency; **not** distributed exactly-once |
-| Revalidate at execute | Implemented | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py` | Agent pre-checks amount; store checks expected status + applies atomically under its lock |
-| Grant-gated mutation via the agent | Implemented | `orders_agent/server.py` | red-team, `test_hitl.py` | Only path **exposed by the agent**; the Store API's own refund/cancel endpoints must stay on the trusted network (see `orders_agent/skills.py`) |
+| Revalidate at execute | Implemented | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py`, `test_mutation_authz.py` | Agent pre-checks amount; store checks expected status + applies atomically under its lock. With grant enforcement on, the store also validates the **signed amount** and **signed prior-status** atomically |
+| Grant-gated mutation (agent + optional store) | Implemented | `orders_agent/server.py`, `store_api/app.py` | red-team, `test_hitl.py`, `test_mutation_authz.py` | `execute_mutation` is the only agent path; additionally the Store API can verify the bound grant itself (`REQUIRE_APPROVAL_GRANT`, on in hardened compose) so a direct internal call can't bypass approval — the network boundary is then not the sole defence |
 | Anti-hallucination grounding (prompt) | Implemented | `orchestrator/graph.py` (`SYSTEM_PROMPT`) | eval E2 | Prompt guidance; the deterministic not-found/legacy handling is the hard backstop. **Not** a guarantee against hallucination |
 
 ## Conversation state & persistence
@@ -48,7 +48,7 @@ conceptual similarity.
 |---|---|---|---|---|
 | Postgres checkpointer (async SQLite offline) | Implemented | `orchestrator/checkpointer.py` | `test_persistence.py` | — |
 | Conversation + pending approval survive orchestrator restart | Implemented | — | `test_persistence.py` + Docker | — |
-| Per-thread message history (buffer memory) | Implemented | `graph.ChatState` | — | No rolling summarization; **context overflow not handled** |
+| Per-thread message history (buffer memory) | Implemented | `graph.ChatState` | — | Full history in the checkpoint; model-facing input bounded by **message count** (`_trim_history`, current turn always preserved, pairs intact). No token-aware trimming / rolling summarization yet |
 | Episodic / cross-session agent memory | Not applicable | — | — | The order database is the external record of truth, re-queried each turn; this is a store query, **not** a dedicated agent archival-memory subsystem |
 
 ## Reliability & error handling
@@ -58,7 +58,7 @@ conceptual similarity.
 | Tool/A2A errors returned to model as data | Implemented | `orchestrator/tools.py` | `test_resilience.py` | Model-facing error is an actionable code; raw detail goes only to logs |
 | Bounded retry + exponential backoff (transient/5xx only) | Implemented | `common/a2a.py` | `test_resilience.py` | Safe (reads idempotent; mutations nonce-deduped) |
 | Hallucinated-tool / bad-arg recovery | Implemented | `langgraph` ToolNode | `test_resilience.py` | — |
-| Approval outcome classification | Partially implemented | `orchestrator/approvals.py` | `test_hitl.py` | Returns `executed`/`failed`; returns **`uncertain`** specifically when the A2A execute call raises (lost response). Other unexpected exceptions propagate as a 500 — not every failure is coerced to `uncertain` |
+| Approval outcome classification | Implemented | `orchestrator/approvals.py`, `orchestrator/graph.py` | `test_hitl.py`, `test_recovery.py` | Three distinct classes: `executed` / `failed` / `uncertain`. The execute node never leaves a dangling tool-call; an `uncertain` outcome is **recoverable** (retry reconciles via the stable key); a confirmed mutation is reported even if a **later LLM call fails**; a genuine pre-execute error still surfaces (not masked) |
 | Request-size limit | Implemented | `orchestrator/chat_api.py` (`MAX_MESSAGE_CHARS`) | `test_audit2_regressions.py` | A single-message cap, **not** full HTTP request-size limiting or rate limiting / DoS protection |
 
 ## Observability & metrics
@@ -72,7 +72,7 @@ conceptual similarity.
 ## Testing & evaluation
 | Capability | Status | Source | Test | Boundary |
 |---|---|---|---|---|
-| Offline pytest suite (no API key) | Implemented | `tests/` | 114 passing | — |
+| Offline pytest suite (no API key) | Implemented | `tests/` | 188 passing | — |
 | Mandatory tenant-isolation + proposal/approve/reject tests | Implemented | `test_tenant_isolation.py`, `test_hitl.py` | — | — |
 | Eval harness, per-case pass/fail | Implemented | `eval/harness.py` | 6/6 | Fake mode; per-case, no blended score |
 | Genuine-TCP integration (live servers) | Implemented | `tests/live_servers.py` | `test_a2a.py`, `test_sse.py` | — |

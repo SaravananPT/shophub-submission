@@ -84,10 +84,30 @@ target_status + nonce + expiry. The Orders Agent is the only mutation path: it
 verifies signature + expiry, re-binds the caller, and re-reads the order to
 **check the amount** before issuing the mutation; the **Store API then checks the
 expected status and applies the transition atomically under its lock** (keyed by
-`Idempotency-Key = nonce`). (So the amount check is a pre-check in the agent; the
-status check + apply are the atomic step in the store.) Single-use = at-most-once resume (per-thread lock) + store idempotency —
-**not** distributed exactly-once. Lost-response on the public `/approve` returns
-an **`uncertain`** outcome (documented gap). Grant fields + lifecycle: `GUARDRAILS.md`.
+`Idempotency-Key = nonce`, now a **stable** function of the proposal id). When
+store grant-enforcement is on, the store additionally re-validates the **signed
+amount** and **signed prior-status** atomically under that lock. (So the amount
+is a pre-check in the agent AND an atomic check at the hardened store; the
+status check + apply are the atomic step in the store.) Single-use =
+at-most-once resume (per-thread lock) + store
+idempotency — **not** distributed exactly-once. A lost `/approve` response returns
+an **`uncertain`** outcome (we never claim a false success); because the approved
+proposal survives in the checkpoint it is **recoverable** — a retry reconciles it
+into a confirmed `executed`/`failed` via the same idempotency key, never
+double-applying. Optionally (hardened compose) the **store itself** verifies the
+grant, so a direct internal call can't bypass approval. Grant fields + lifecycle:
+`GUARDRAILS.md`.
+
+**Business rules.** Transitions: `cancel` only from PLACED/PAID, `refund` only
+from PAID/SHIPPED/DELIVERED; terminal states reject both (HTTP 409). Delayed-order
+filtering ("PAID, not shipped for N days") uses **order age** (`now − placed_at`)
+as a proxy for time since payment: the mock schema has `placed_at` but no
+`paid_at`. Since an order is placed before it is paid (`placed_at ≤ paid_at`),
+order age ≥ time-since-payment — an **upper bound** that can **overestimate** the
+delay: it may flag an order placed long ago but paid recently (false positive),
+though it never misses a genuinely old payment. Swap in `paid_at` if the schema
+ever provides it. Ambiguous financial requests (no order id) never execute a
+mutation.
 
 Persistence is a LangGraph **Postgres checkpointer** (async SQLite offline). A
 pending interrupt is part of the checkpoint, so after an orchestrator restart the
@@ -123,8 +143,9 @@ resume, never restored from the checkpoint.
 - In-memory store resets on its **own** restart (idempotency ledger included);
   residual mid-flight double-mutation window — no exactly-once claim.
 - Single-orchestrator at-most-once approval; multi-replica needs a DB lock.
-- `/approve` lost-response → `uncertain` (no end-to-end client retry).
-- Context overflow (history trimming) not implemented.
+- `/approve` lost-response → `uncertain`, but now **recoverable**: a retry
+  reconciles it to a confirmed outcome via a stable idempotency key (P2). The
+  residual non-goal is distributed exactly-once.
 - PII redaction is regex (emails/phones), not universal; names kept for queries.
 - One real provider (Gemini) + fake, per the brief; no RAG/vector/UI.
 
@@ -132,7 +153,9 @@ resume, never restored from the checkpoint.
 
 - Durable approval-attempt table + client idempotency key → close the `/approve`
   uncertainty; persistent store → close the mid-flight window.
-- `trim_messages`/summarization preserving tool-call pairs + decision records.
+- Token-aware trimming / summarization: today's cap is MESSAGE-COUNT based (via
+  `trim_messages`, preserving tool-call pairs and the full current turn); a
+  token-budget counter would also bound individual oversized messages.
 - Stream the A2A leg; S1 (ECS/ALB/secrets) and full S2 (per-merchant rate limit
   + stream-level token/cost accounting).
 
