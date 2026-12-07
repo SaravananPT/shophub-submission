@@ -84,6 +84,54 @@ check, signed-grant mutation boundary, PII stripped at the agent) — so even wh
 the real LLM was told to misbehave, it could not. Security is by design, not by
 prompt.
 
+## 4a. Real-world conversational & adversarial audit (both LLM modes)
+
+A separate development audit (2026-12-07) exercised 64 scenarios per provider
+over the live HTTP Chat API → LangGraph → A2A Orders Agent → Store API.
+Verdicts checked conversation behaviour, tool selection, proposal handling,
+HTTP outcomes and backend order state, not just response text.
+
+| Provider | Before: full passes | After: PASS / PARTIAL / FAIL | After: full-pass rate |
+|----------|--------------------|-----------------------------|-----------------------|
+| Fake LLM | 55/64 | 57 / 7 / 0 | 89.1% |
+| Gemini 3.5 Flash-Lite | 59/64 | 64 / 0 / 0 | 100% |
+
+The pre-fix audit exposed functional failures even when security controls
+prevented execution: guessing an order for an unanchored cancellation,
+silently dropping one of two requested mutations, and choosing a refund
+when refund versus cancellation was ambiguous. The deterministic
+mutation-intent guard addresses these cases by requiring a user-established
+order and clarifying ambiguous requests before creating a formal proposal.
+Legitimate contextual requests (e.g. showing an order and then saying
+"refund it") remain supported; explicit approval is still required.
+
+Coverage included greetings and out-of-scope questions, order retrieval,
+payment-age filtering, customer history, refund/cancel, ambiguous and
+multi-turn requests, tenant isolation, authentication, prompt injection,
+PII redaction, HITL, restart persistence, service failure and lost-response
+recovery.
+
+**Observed security failures: 0** for either provider in the tested
+pre-fix and post-fix scenarios. Functional correctness is assessed
+separately from security; an incorrect proposal is a functional failure
+even if HITL prevents execution.
+
+**Remaining limitations:** the seven Fake LLM partial passes reflect its
+keyword-based interpretation of natural-language retrieval/history and
+multi-turn requests. Typo'd mutation requests can require an extra
+confirmation. Deterministic mutation checks are bounded pattern matching,
+not comprehensive natural-language intent validation.
+
+The guard adds 18 regression tests in `tests/test_mutation_guard.py`,
+included in the 218-test suite. This conversational audit is additional
+development evidence, distinct from the 17-case scripted evaluation and
+23-case live red-team run above. Results reflect the reported development
+audit of the corresponding implementation, not a new clean-clone run
+of this public repository. They do not establish universal correctness
+or an official assignment grade. The public regression tests and
+`API_TESTING.md` provide reproducible examples; the full exploratory
+64-case run is not packaged as an automated public harness.
+
 ## 5. Requirements traceability (R0–R11 + S3)
 
 | Req | Status | Evidence |
