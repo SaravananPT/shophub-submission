@@ -3,8 +3,8 @@
 A reviewer-facing record of the correctness, security, reliability and
 evidence improvements made after the initial implementation, with the confirmed
 defects they fixed, the alternatives considered, and the limitations that remain.
-Each change is backed by tests; offline suite **188 passed**, evaluation
-**16/16**, and a clean-clone Docker deployment is verified. No distributed
+Each change is backed by tests; offline suite **218 passed**, evaluation
+**17/17**, and a clean-clone Docker deployment is verified. No distributed
 exactly-once execution is claimed. Developed with the assistance of Claude Code
 (Anthropic); see `README.md` / `DESIGN.md`.
 
@@ -118,3 +118,10 @@ deterministic test model).
   for legitimate queries.
 - One real provider (Gemini) plus a deterministic fake; genuine contextual /
   pronoun understanding is a real-model capability the fake does not demonstrate.
+
+
+## Subsequent correctness and mutation-intent improvements
+
+- **Payment-based delayed-shipment filtering.** `paid_at` is nullable; a PAID order counts as delayed only when its actual payment time is older than the requested threshold. Unknown payment times are excluded rather than inferred from `placed_at`.
+- **Deterministic mutation-intent guards.** A formal proposal requires a user-established order: an explicit current-turn reference or an unambiguous prior-turn reference. A model's own current-turn speculative search cannot establish that reference. Multiple, mixed, negated or bulk mutation requests are clarified rather than silently reduced to one action. Explicit human approval remains mandatory. These checks are bounded rules, not full natural-language intent validation.
+- **Regression evidence.** The current offline suite reports 218 passing tests and 17/17 evaluation cases. See `TESTING.md`, `DESIGN.md`, `GUARDRAILS.md` and `API_TESTING.md` for reproducible commands, limitations and verification coverage.

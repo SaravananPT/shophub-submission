@@ -32,6 +32,11 @@ from langgraph.types import Command, interrupt
 from common.a2a import A2AError
 from common.correlation import log_event
 from common.security import deterministic_proposal_id
+from orchestrator.mutation_guard import (
+    action_text_issue,
+    anchor_decision,
+    last_human_text,
+)
 from orchestrator.runtime import RuntimeContext
 from orchestrator.services import get_services
 from orchestrator.tools import ALL_TOOLS, MUTATION_TOOLS, READ_TOOLS
@@ -47,6 +52,15 @@ SYSTEM_PROMPT = (
     "To refund or cancel an order you must use the propose tools, which require "
     "human approval; never state that an order was refunded or cancelled unless "
     "a tool result confirms it. "
+    # Mutation-intent discipline (defence-in-depth; also enforced in code):
+    "Never guess or invent an order id. Only propose a refund or cancellation for "
+    "an order the user has clearly identified — by order id in their message, or "
+    "by 'it'/'that order' referring to a single order already shown earlier in "
+    "THIS conversation. If it is unclear which order, ask which order first. Do "
+    "ONE refund or cancellation at a time: if the user names several orders or is "
+    "unsure whether to refund or cancel, ask them to confirm a single action and "
+    "order before proposing. If the user says NOT to refund or cancel, do not "
+    "propose it. "
     # Anti-hallucination grounding (defence-in-depth; security is enforced in
     # code — this only improves answer quality):
     "Rely ONLY on information returned by the tools or stated by the user — never "
@@ -225,12 +239,30 @@ def build_graph(llm: BaseChatModel, checkpointer):
                 for tc in last.tool_calls]
         return {"messages": msgs}
 
+    def _clarify(tc, payload: dict):
+        """Answer the propose tool-call with a clarify result (no formal proposal
+        raised). Routes back to the agent to compose the user-facing question.
+        Message history stays valid; /approve is never reached for this turn."""
+        log_event("orchestrator", "proposal_clarify", None,
+                  reason=payload.get("reason"))
+        return Command(goto="agent", update={
+            "pending_proposal": None, "pending_grant": None,
+            "messages": [ToolMessage(tool_call_id=tc["id"],
+                                     content=json.dumps(payload))]})
+
     async def propose(state: ChatState):
         svc = get_services()
         rt = get_runtime(RuntimeContext).context
         tc = _mutation_tool_call(state["messages"][-1])
         action = "refund" if tc["name"] == "propose_refund" else "cancel"
         order_id = tc["args"].get("order_id") or tc["args"].get("id")
+
+        # (fix #2) Deterministic checks on the user's request text: a negated
+        # action, multiple orders in one turn, mixed refund+cancel, or a mass
+        # action -> ask the user to clarify rather than silently proposing one.
+        issue = action_text_issue(last_human_text(state["messages"]), action)
+        if issue is not None:
+            return _clarify(tc, issue)
 
         look = await svc.a2a_client.call_skill(
             "lookup_order", {"id": order_id}, bearer=rt.bearer_token,
@@ -242,6 +274,25 @@ def build_graph(llm: BaseChatModel, checkpointer):
                                     "order_id": order_id}))]})
 
         order = look["order"]
+
+        # (fix #1) Context-presence guard: only raise a FORMAL proposal for an
+        # order the USER established — explicit id this turn, or an unambiguous
+        # referent from a PRIOR turn. A model guessing an order (incl. via its own
+        # current-turn speculative search) is asked to confirm first. Preserves
+        # legitimate "refund it" when a single order was shown earlier.
+        anchor = anchor_decision(state["messages"], order_id)
+        if anchor is not None:
+            if anchor.get("reason") == "confirm_order":
+                anchor["action"] = action
+                anchor["order"] = {k: order.get(k) for k in
+                                   ("id", "status", "total", "currency", "customer_name")}
+                cust = order.get("customer_name", "")
+                anchor["message"] = (
+                    f"To confirm — do you want to {action} order #{order_id} "
+                    f"({cust}, {order.get('status')}, "
+                    f"{order.get('currency','')}{order.get('total')})? Reply 'yes' "
+                    "to proceed, or tell me which order you meant.")
+            return _clarify(tc, anchor)
         proposal = {
             "proposal_id": deterministic_proposal_id(
                 rt.thread_id, order_id, action, tc["id"]),

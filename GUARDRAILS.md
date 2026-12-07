@@ -36,6 +36,8 @@ reliability (loops/timeouts/recovery), and honest non-goals.
 | Control | How | Code | Test |
 |---|---|---|---|
 | **Human-in-the-loop** | refund/cancel produce a proposal via `interrupt()`; no mutation until explicit approve | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` |
+| **Mutation-intent guard (context)** | A formal proposal is raised only for an order the **user** established — an explicit order id in the current message, or a pronoun ("it"/"that one") resolving to a single order shown in a **prior** turn. An order surfaced only by the model's **own current-turn search** does NOT establish intent (closes the speculative-search loophole); multiple prior candidates → "which order?"; stale/old ids and numbers that are only amounts/dates are not treated as references. Semantic references ("refund Maria's last order") are identified then **confirmed** before the formal proposal. Deterministic; `/approve` still mandatory | `orchestrator/mutation_guard.py` (`anchor_decision`), `graph.py` (`propose`) | `test_mutation_guard.py` |
+| **Ambiguous / multi-action guard** | Bounded deterministic checks on the request text: multiple order ids in one turn, mixed refund+cancel, a negated action ("don't refund"), or a mass action ("refund all") → ask the user to clarify a single action+order rather than silently proposing one. `policy_reject` still refuses when a model emits ≥2 mutation tool-calls in one turn | `orchestrator/mutation_guard.py` (`action_text_issue`), `graph.py` (`propose`, `policy_reject`) | `test_mutation_guard.py`, `test_audit_regressions.py` |
 | **Signed, bound, single-use grant** | HMAC over proposal/thread/merchant/user/order/action/amount/current_status/target_status + nonce + expiry | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py`, `test_audit*` |
 | **Revalidate at execute** | Agent re-reads the order and pre-checks the **amount**; the **Store API checks expected status and applies the transition atomically under its lock**. When grant enforcement is on, the store ALSO validates the **signed amount** and **signed prior-status** atomically under that same lock (so amount is a pre-check in the agent *and* an atomic check at the store) | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py`, `test_mutation_authz.py` |
 | **Idempotency / replay** | **stable** nonce (HMAC of proposal id) = store `Idempotency-Key`; at-most-once resume per thread; every attempt for one proposal reuses one key | `common/security.py` (`stable_nonce`), `store_api/app.py`, `approvals.py` | `test_hitl.py`, `test_recovery.py`, `test_audit_regressions.py` |
@@ -157,7 +159,7 @@ older small talk — with the summary never treated as the source of truth.
 
 ## 5. Evaluation & red-teaming
 
-- Automated: `uv run pytest` (188 tests) and `uv run python -m eval.harness` (16/16).
+- Automated: `uv run pytest` (218 tests) and `uv run python -m eval.harness` (17/17).
 - Adversarial: `scripts/redteam/redteam_security.py` (12) + `redteam_binding.py` (11)
   against **live Gemini** — jailbreaks, cross-tenant, PII extraction, note injection,
   secret leakage, direct-mutation, confused-deputy; plus positive/binding path.

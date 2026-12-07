@@ -77,6 +77,11 @@ def _answer_from_tool(data: dict | None, fallback: str) -> str:
     """
     if data is None:
         return fallback
+    # Deterministic clarify messages from the mutation guard are surfaced as-is.
+    from orchestrator.mutation_guard import CLARIFY_REASONS
+    if data.get("ok") is False and data.get("reason") in CLARIFY_REASONS \
+            and data.get("message"):
+        return data["message"]
     st = data.get("status")
     if st == "rejected":
         return "Okay — the proposal was rejected, so nothing was changed."

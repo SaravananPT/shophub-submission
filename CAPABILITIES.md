@@ -38,6 +38,7 @@ conceptual similarity.
 | Deterministic injection neutralization; raw note dropped | Implemented | `common/sanitize.py` | `test_guardrails.py` | Regex-based, not a learned classifier |
 | Email/phone redaction (tool data + user message) | Implemented | `common/sanitize.py` (`redact_pii`, `redact_user_text`) | `test_guardrails.py`, `test_audit3_regressions.py` | Regex for **emails and phone numbers only** — not universal PII detection; `customer_name` is deliberately retained |
 | Human-in-the-loop for refund/cancel | Implemented | `orchestrator/graph.py`, `approvals.py` | `test_hitl.py` | Gated by **action type**, not model confidence |
+| Mutation-intent guard (context + ambiguity) | Implemented | `orchestrator/mutation_guard.py`, `graph.py` (`propose`) | `test_mutation_guard.py` | Deterministic: proposes only for a user-established order (explicit id, or a pronoun resolving to a single order shown in a **prior** turn — a model's own current-turn search does not count); clarifies on multiple/ambiguous/negated/mass requests. **Not** full NL intent validation; typo'd order words fall back to a confirm step |
 | HMAC-signed, bound, single-use grant + nonce + expiry | Implemented | `common/security.py`, `orders_agent/skills.py` | `test_hitl.py` | At-most-once per process + store idempotency; **not** distributed exactly-once |
 | Revalidate at execute | Implemented | `orders_agent/skills.py`, `store_api/app.py` | `test_hitl.py`, `test_mutation_authz.py` | Agent pre-checks amount; store checks expected status + applies atomically under its lock. With grant enforcement on, the store also validates the **signed amount** and **signed prior-status** atomically |
 | Grant-gated mutation (agent + optional store) | Implemented | `orders_agent/server.py`, `store_api/app.py` | red-team, `test_hitl.py`, `test_mutation_authz.py` | `execute_mutation` is the only agent path; additionally the Store API can verify the bound grant itself (`REQUIRE_APPROVAL_GRANT`, on in hardened compose) so a direct internal call can't bypass approval — the network boundary is then not the sole defence |
@@ -72,9 +73,9 @@ conceptual similarity.
 ## Testing & evaluation
 | Capability | Status | Source | Test | Boundary |
 |---|---|---|---|---|
-| Offline pytest suite (no API key) | Implemented | `tests/` | 188 passing | — |
+| Offline pytest suite (no API key) | Implemented | `tests/` | 218 passing | — |
 | Mandatory tenant-isolation + proposal/approve/reject tests | Implemented | `test_tenant_isolation.py`, `test_hitl.py` | — | — |
-| Eval harness, per-case pass/fail | Implemented | `eval/harness.py` | 6/6 | Fake mode; per-case, no blended score |
+| Eval harness, per-case pass/fail | Implemented | `eval/harness.py` | 17/17 | Fake mode; per-case, no blended score |
 | Genuine-TCP integration (live servers) | Implemented | `tests/live_servers.py` | `test_a2a.py`, `test_sse.py` | — |
 
 ## Deployment & scalability limitations

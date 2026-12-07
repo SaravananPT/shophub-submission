@@ -104,8 +104,19 @@ filtering ("PAID, not shipped for N days") is measured from the order's **paymen
 time** (`paid_at`, a nullable column on the order): an order counts as delayed
 only if it is PAID *and* `now − paid_at > N days`. So an order placed long ago
 but paid recently is **not** flagged, and an order whose `paid_at` is unknown is
-**excluded** (we never invent a payment date). Ambiguous financial requests (no
-order id) never execute a mutation.
+**excluded** (we never invent a payment date).
+
+**Mutation-intent guard.** Before a formal proposal is raised, the `propose` node
+applies deterministic checks (`orchestrator/mutation_guard.py`): a refund/cancel
+is proposed only for an order the **user** established — an explicit id this turn,
+or a pronoun resolving to a single order shown in a **prior** turn. An order the
+model surfaced only via its **own current-turn search** does not establish intent
+(so a speculative "cancel that one" asks the user to confirm rather than acting on
+a guess). Multiple candidates, mixed refund+cancel, negated ("don't refund") or
+mass ("refund all") requests are sent back for clarification instead of silently
+proposing one. This is bounded pattern-matching, **not** full NL intent
+validation (e.g. typo'd order words fall back to a confirm step); human `/approve`
+remains mandatory in every case.
 
 Persistence is a LangGraph **Postgres checkpointer** (async SQLite offline). A
 pending interrupt is part of the checkpoint, so after an orchestrator restart the

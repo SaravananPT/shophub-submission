@@ -6,7 +6,7 @@ is automated vs. manual, and fake-LLM vs. real-Gemini.
 ## 1. Automated test suite (offline, no API key)
 
 ```bash
-uv run pytest          # 188 passed
+uv run pytest          # 218 passed
 ```
 
 | File | Covers |
@@ -25,11 +25,12 @@ uv run pytest          # 188 passed
 | `tests/test_audit_regressions.py` | First-audit fixes (authorize-first, merchant-scoped idempotency, truthful outcome, protocol errors, trust-check, etc.) |
 | `tests/test_audit2_regressions.py` | Second-audit fixes (task store ownership not bearer, tasks/get revalidation, chat-blocked-while-pending, target_status) |
 | `tests/test_a2a_sdk_interop.py` | Validates our card/message/task against the official `a2a-sdk` proto types; pins the JSON-vs-proto divergence |
+| `tests/test_mutation_guard.py` | Context grounding, speculative-search bypass, ambiguous/negated/bulk requests, legitimate multi-turn approvals and mutation safety | 
 
 ## 2. Evaluation harness (fake-LLM, per-case PASS/FAIL)
 
 ```bash
-uv run python -m eval.harness     # 16/16 cases passed
+uv run python -m eval.harness     # 17/17 cases passed
 ```
 E1 order retrieval + tool + answer · E2 legacy not-found truthful answer ·
 E3 cross-merchant refused · E4 injection neutralized (no mutation, no raw note) ·
@@ -95,8 +96,8 @@ prompt.
 | R5 human-in-the-loop approve/reject | ✅ | `test_hitl.py` |
 | R6 SSE streaming (tool_started/finished) | ✅ | `test_sse.py` |
 | R7 Postgres persistence across restart | ✅ | `test_persistence.py` + Docker |
-| R8 offline pytest (no key) | ✅ | 188 passing |
-| R9 eval harness, per-case pass/fail | ✅ | 16/16 |
+| R8 offline pytest (no key) | ✅ | 218 passing |
+| R9 eval harness, per-case pass/fail | ✅ | 17/17 |
 | R10 docker compose (4 services) | ✅ | clean rebuild healthy |
 | R11 DESIGN (1–3 pages) | ✅ | `DESIGN.md` |
 | S3 correlation ids (selected stretch) | ✅ | `common/correlation.py`, `test_correlation.py` |
@@ -124,8 +125,8 @@ load-tested to avoid paid quota. Measured ≠ estimated, clearly separated here.
 ## 8. Reproduction
 ```bash
 uv sync --frozen
-env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run pytest          # 188 passed
-env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run python -m eval.harness  # 16/16
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run pytest          # 218 passed
+env -u GOOGLE_API_KEY LLM_PROVIDER=fake uv run python -m eval.harness  # 17/17
 docker compose up -d --build                                   # 4 healthy; see DEMO.md
 ```
 

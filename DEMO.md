@@ -126,8 +126,8 @@ docker compose logs orchestrator orders-agent store-api | grep corr-demo-001
 
 ## 14. Tests & eval (offline, no key)
 ```bash
-uv run pytest                       # 188 passed
-uv run python -m eval.harness       # 16/16 cases passed | task success rate: 100%
+uv run pytest                       # 218 passed
+uv run python -m eval.harness       # 17/17 cases passed | task success rate: 100%
 ```
 
 ## 15. Trade-offs & limitations
