@@ -10,25 +10,65 @@ mock store that owns authorization and tenancy.
 
 ## Architecture
 
+### System architecture
+
+```mermaid
+flowchart TB
+    U["Merchant staff<br/>ACME / GLOBEX"]
+    subgraph O["Orchestrator · FastAPI · :8002"]
+        C["Chat API<br/>Auth, thread ownership, input PII redaction<br/>Request-scoped bearer + correlation ID"]
+        G["LangGraph<br/>Gemini / Fake LLM<br/>Read tools, mutation guard, HITL"]
+        A["A2A client<br/>Agent Card discovery/cache<br/>Same-origin check, bounded retry"]
+        C --> G
+        G --> A
+    end
+    P[("PostgreSQL<br/>Checkpoints, pending proposals<br/>Executed outcomes")]
+    subgraph D["Orders Agent · :8001 · LLM-free"]
+        S["Agent Card + JSON-RPC<br/>lookup / search / history / execute"]
+        V["Grant verification<br/>Result allowlist, PII redaction<br/>Customer note removed"]
+        S --- V
+    end
+    subgraph B["Store API · FastAPI · :8000"]
+        T["Bearer validation + tenant isolation<br/>State-transition and grant validation"]
+        M[("In-memory orders + idempotency ledger")]
+        T --- M
+    end
+    U -->|"POST /chat · bearer<br/>approve / reject"| C
+    C -->|"SSE events / decision response"| U
+    G <-->|"Save / resume by thread ID"| P
+    A <-->|"Card GET · JSON-RPC message/send<br/>Unchanged bearer on RPC"| S
+    S <-->|"REST · unchanged bearer<br/>Grant + nonce for mutations"| T
+    C -.->|"GET /auth/me"| T
+    G -.->|"Auth gate revalidation"| T
 ```
-                         Bearer T (request-scoped, runtime context)
-  merchant staff ──────────────────────────────────────────────┐
-        │ POST /chat (SSE)                                       │
-        ▼                                                        ▼
-  ┌──────────────────────────── Orchestrator :8002 ───────────────────────────┐
-  │  Chat API ── LangGraph:  auth_gate → agent ⇄ tools                         │
-  │                                   └→ propose → [interrupt] → execute        │
-  │  A2A client (discovers card, JSON-RPC message/send)                         │
-  │  Postgres: checkpoints (+ pending interrupts, executed proposals)           │
-  └───────┬───────────────────────────────────────┬────────────────────────────┘
-          │ GET /auth/me (Bearer T)                │ A2A POST / (Bearer T)
-          ▼                                        ▼
-  ┌─ Store API :8000 ─────────────┐        ┌─ Orders Agent :8001 (LLM-free) ─────┐
-  │ /auth/me /orders /lookup       │◀───────│ skills: lookup/search/history/      │
-  │ /refund /cancel (idempotent)   │ Bearer │ execute_mutation (grant-gated)      │
-  │ token→merchant; tenancy here   │   T    │ sanitizes output (PII + injection)  │
-  └────────────────────────────────┘        └─────────────────────────────────────┘
+
+All four services run via Docker Compose; only the chat API is published on
+localhost. The bearer is not checkpointed. Correlation IDs travel across all
+three application services; PostgreSQL holds graph state, not order data or logs.
+
+### LangGraph control flow
+
+```mermaid
+flowchart TD
+    ST([START]) --> AU[auth_gate]
+    AU -->|"Denied"| AR[auth_reject] --> EN([END])
+    AU -->|"Authorized"| AG["agent · LLM"]
+    AG -->|"No tool calls"| EN
+    AG -->|"Read-only calls"| RT["tools · ToolNode"] --> AG
+    AG -->|"Mixed or multiple mutation calls"| PR[policy_reject] --> AG
+    AG -->|"Exactly one mutation call"| PG["propose · validate order and intent"]
+    PG -->|"Invalid / clarify"| AG
+    PG -->|"Valid proposal"| HI["interrupt · checkpoint<br/>Wait for explicit decision"]
+    HI -->|"Reject"| AG
+    HI -->|"Approve · signed grant"| EX["execute · A2A mutation"]
+    EX -->|"ToolMessage with outcome"| AG
 ```
+
+The approval endpoint authorizes the decision, mints the HMAC grant on approval,
+and resumes the interrupted graph. The propose node performs deterministic
+validation (including context grounding) before raising an approval interrupt.
+Tool results and rejected/clarified proposals return to the agent; no read-tool
+call is mandatory after execution.
 
 ## Flow of one turn
 
